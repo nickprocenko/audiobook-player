@@ -1,0 +1,290 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#1b2030">
+<title>Audiobook Player</title>
+<script src="https://accounts.google.com/gsi/client" async></script>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Archivo:wght@400;500;600;800&family=Archivo+Narrow:wght@500;600&display=swap" rel="stylesheet">
+<style>
+/* VOICE: a calm personal listening room, built for a phone in one hand.
+   IDEA: the shelf from the library catalogue, with a deck that plays a book straight through.
+   PICTURE: the open book: big title, chapter list, and a docked player that moves to the next chapter itself.
+   COLOUR and TYPE: ink-blue shelf ground, one coral accent; Archivo 800 titles, Archivo Narrow labels.
+   LAYOUT: header with search, continue-listening row, books grouped by author; player docked at the bottom. */
+:root{color-scheme:light dark;
+--bg:light-dark(#f3f4f7,#101319);--panel:light-dark(#fff,#181c25);--ink:light-dark(#141821,#e9ecf2);
+--mute:light-dark(#5b6272,#9aa2b3);--line:light-dark(#dde0e7,#2a3040);--shelf:light-dark(#1b2030,#0a0c11);--acc:#ff5a36}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Archivo,system-ui,sans-serif;overflow-x:clip;padding-bottom:190px}
+.band{padding:clamp(18px,3vw,40px) max(5vw,16px)}
+h1{font-weight:800;font-size:clamp(30px,6vw,46px);line-height:1.05;margin:0;text-wrap:balance}
+h2{font-size:20px;font-weight:800;margin:26px 0 10px;display:flex;gap:10px;align-items:baseline;flex-wrap:wrap}
+h2 small{font-weight:500;color:var(--mute);font-size:14px}
+.top{background:var(--shelf);color:#eef1f6}
+.top p{margin:6px 0 0;color:#aab3c5;max-width:62ch}
+.row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+input,select,button{font:inherit}
+input[type=search],input[type=text]{font-size:16px;height:44px;border:1px solid var(--line);border-radius:10px;background:var(--panel);color:var(--ink);padding:0 12px;flex:1 1 220px}
+.top input{border-color:#33405a;background:#232a3d;color:#fff}
+.btn{height:44px;min-width:44px;border-radius:10px;border:1px solid var(--line);background:var(--panel);color:var(--ink);padding:0 14px;cursor:pointer;font-weight:600}
+.btn.pri{background:var(--acc);border-color:var(--acc);color:#fff}
+.top .btn{background:#232a3d;border-color:#33405a;color:#fff}
+button:focus-visible,input:focus-visible,select:focus-visible,a:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,250px),1fr));gap:10px}
+.bk{display:grid;grid-template-columns:8px minmax(0,1fr);text-align:left;background:var(--panel);border:1px solid var(--line);border-radius:12px;overflow:hidden;cursor:pointer;padding:0;color:inherit}
+.bk .st{background:hsl(var(--h) 55% 50%)}
+.bk .bd{padding:11px 13px}
+.bk b{display:block;font-size:16px;line-height:1.25;font-weight:600}
+.bk span{font-size:14px;color:var(--mute)}
+.prog{height:4px;background:var(--line);border-radius:2px;margin-top:8px;overflow:hidden}.prog i{display:block;height:100%;background:var(--acc)}
+.msg{padding:28px 0;color:var(--mute)}
+.err{background:color-mix(in srgb,var(--acc) 14%,var(--panel));border:1px solid var(--acc);border-radius:12px;padding:14px 16px;margin-top:16px}
+.err code{overflow-wrap:anywhere}
+.back{background:none;border:0;color:#aab3c5;cursor:pointer;padding:0;height:44px;font-size:15px}
+.chs{list-style:none;padding:0;margin:0;border:1px solid var(--line);border-radius:12px;background:var(--panel);overflow:hidden}
+.chs li+li{border-top:1px solid var(--line)}
+.chs button{width:100%;display:grid;grid-template-columns:2.6em minmax(0,1fr) auto;gap:8px;align-items:center;text-align:left;background:none;border:0;color:inherit;padding:10px 14px;min-height:48px;cursor:pointer}
+.chs .n{color:var(--mute);font-variant-numeric:tabular-nums}
+.chs .z{color:var(--mute);font-size:13px;white-space:nowrap}
+.chs .on{background:color-mix(in srgb,var(--acc) 12%,transparent);font-weight:600}
+.chs .on .n{color:var(--acc)}
+.deck{position:fixed;left:0;right:0;bottom:0;z-index:9;background:var(--shelf);color:#eef1f6;padding:12px max(4vw,14px) calc(12px + env(safe-area-inset-bottom));box-shadow:0 -6px 20px rgba(0,0,0,.3)}
+.deck[hidden]{display:none}
+.now{display:flex;justify-content:space-between;gap:10px;font-size:14px;color:#aab3c5}
+.now b{color:#fff;font-size:15px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;display:block}
+.now .tt{min-width:0;cursor:pointer}
+.seek{width:100%;accent-color:var(--acc);height:28px;margin:4px 0}
+.times{display:flex;justify-content:space-between;font-size:13px;color:#aab3c5;font-variant-numeric:tabular-nums;margin-top:-6px}
+.ctl{display:flex;justify-content:center;align-items:center;gap:6px;margin-top:4px;flex-wrap:wrap}
+.ctl button,.ctl select{height:44px;min-width:44px;border-radius:22px;border:1px solid #33405a;background:#232a3d;color:#fff;cursor:pointer;font-weight:600;padding:0 12px;font-size:15px}
+.ctl .pp{width:58px;height:58px;border-radius:50%;background:var(--acc);border:0}
+.ctl svg{width:22px;height:22px;fill:currentColor;display:block;margin:auto}
+.ctl .pp svg{width:28px;height:28px}
+.ctl select{font-size:14px;padding:0 8px}
+.small{font-size:13px;color:var(--mute)}
+@media(max-width:600px){.ctl{gap:4px}.ctl button,.ctl select{padding:0 9px}}
+</style>
+</head>
+<body>
+<header class="band top" id="hd"></header>
+<main class="band" id="main"><p class="msg">Loading…</p></main>
+
+<div class="deck" id="deck" hidden>
+  <div class="now"><div class="tt" id="nowT" title="Open this book"><b id="nowB"></b><span id="nowC"></span></div><span id="sleepL"></span></div>
+  <input type="range" class="seek" id="seek" min="0" max="1000" value="0" aria-label="Position in chapter">
+  <div class="times"><span id="tCur">0:00</span><span id="tDur">0:00</span></div>
+  <div class="ctl">
+    <button id="prev" aria-label="Previous chapter"><svg viewBox="0 0 24 24"><path d="M6 5h2v14H6zM20 5v14L9 12z"/></svg></button>
+    <button id="rew" aria-label="Back 15 seconds">−15</button>
+    <button class="pp" id="pp" aria-label="Play"><svg viewBox="0 0 24 24" id="ppI"><path d="M8 5v14l11-7z"/></svg></button>
+    <button id="fwd" aria-label="Forward 30 seconds">+30</button>
+    <button id="next" aria-label="Next chapter"><svg viewBox="0 0 24 24"><path d="M16 5h2v14h-2zM4 5v14l11-7z"/></svg></button>
+    <select id="spd" aria-label="Speed"><option value="0.8">0.8×</option><option value="1" selected>1×</option><option value="1.1">1.1×</option><option value="1.25">1.25×</option><option value="1.5">1.5×</option><option value="1.75">1.75×</option><option value="2">2×</option></select>
+    <select id="slp" aria-label="Sleep timer"><option value="0">Sleep off</option><option value="15">15 min</option><option value="30">30 min</option><option value="60">60 min</option><option value="-1">End of chapter</option></select>
+  </div>
+</div>
+<audio id="au" preload="metadata"></audio>
+
+<script>
+{
+/* ---- Settings: CLIENT_ID is the OAuth client from Google Cloud. ROOT is the shared "Audiobooks" folder. ---- */
+const CLIENT_ID = "";
+const ROOT = "1Pi-5xCheXUYGYPjPNuwtAZCc4_AWLlsC";
+
+const API="https://www.googleapis.com/drive/v3/files";
+const FOLDER="application/vnd.google-apps.folder";
+const $=id=>document.getElementById(id);
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const coll=new Intl.Collator(undefined,{numeric:true,sensitivity:"base"});
+const ls={get(k,d){try{const v=localStorage.getItem(k);return v==null?d:JSON.parse(v)}catch(e){return d}},set(k,v){try{localStorage.setItem(k,JSON.stringify(v))}catch(e){}}};
+/* ---- Google sign-in (read-only Drive). Tokens last an hour; the service worker attaches it to audio requests. ---- */
+const SCOPE="https://www.googleapis.com/auth/drive.readonly";
+const cid=()=>CLIENT_ID||ls.get("abp.cid","");
+let tok=ls.get("abp.tok",null),tc=null,pend=null;
+const live=(m=60000)=>!!(tok&&tok.exp-Date.now()>m);
+async function shareTok(){try{const c=await caches.open("abp-auth");await c.put("tok",new Response(live(0)?tok.t:""))}catch(e){}}
+function initGis(){
+  if(tc||!cid())return !!tc;
+  if(!(window.google&&google.accounts&&google.accounts.oauth2))return false;
+  tc=google.accounts.oauth2.initTokenClient({client_id:cid(),scope:SCOPE,
+    callback:r=>{const p=pend;pend=null;if(!p)return;if(r.error)return p.rej(new Error(r.error_description||r.error));
+      tok={t:r.access_token,exp:Date.now()+(+r.expires_in||3600)*1000};ls.set("abp.tok",tok);shareTok().then(p.res)},
+    error_callback:e=>{const p=pend;pend=null;if(p)p.rej(new Error(e.type==="popup_closed"?"Sign-in window was closed.":(e.message||"Sign-in failed.")))}});
+  return true;
+}
+// Must be called straight from a tap: browsers only allow the Google window then.
+function signIn(prompt){
+  if(!initGis())return Promise.reject(new Error("Google sign-in hasn't loaded yet. Try again in a moment."));
+  return new Promise((res,rej)=>{pend={res,rej};tc.requestAccessToken({prompt})});
+}
+function signOut(){if(tok&&window.google)try{google.accounts.oauth2.revoke(tok.t)}catch(e){}tok=null;ls.set("abp.tok",null);ls.set("abp.lib",null);lib=null;shareTok();au.pause();au.removeAttribute("src");$("deck").hidden=true;load(false)}
+// Top up the token on an ordinary tap when under 20 minutes are left, so playback doesn't stop mid-chapter.
+function topUp(){if(tok&&!live(20*60000))signIn("").catch(()=>{})}
+let swOk=false;
+const swReady=("serviceWorker" in navigator)?navigator.serviceWorker.register("sw.js").then(()=>navigator.serviceWorker.ready).then(()=>navigator.serviceWorker.controller?1:new Promise(r=>{navigator.serviceWorker.addEventListener("controllerchange",r,{once:true});setTimeout(r,3000)})).then(()=>{swOk=!!navigator.serviceWorker.controller}).catch(()=>{}):Promise.resolve();
+const fmt=s=>{if(!isFinite(s))return"0:00";s=Math.floor(s);const h=Math.floor(s/3600),m=Math.floor(s%3600/60),x=String(s%60).padStart(2,"0");return h?`${h}:${String(m).padStart(2,"0")}:${x}`:`${m}:${x}`};
+const mb=b=>b?(b/1048576).toFixed(0)+" MB":"";
+const hue=s=>{let h=0;for(const c of s)h=(h*31+c.charCodeAt(0))%360;return h};
+// "2 - Dune - Frank Herbert - 1965" -> "Dune"
+const nice=n=>{const p=n.split(" - ");return p.length>=3&&/^\d+$/.test(p[0].trim())?p[1]:n};
+const isAudio=f=>/^audio\//.test(f.mimeType)||/\.(mp3|m4a|m4b|aac|ogg|opus|wav|flac)$/i.test(f.name);
+
+async function list(parent){
+  let out=[],pt="";
+  do{
+    const u=new URL(API);
+    u.searchParams.set("q",`'${parent}' in parents and trashed=false`);
+    u.searchParams.set("fields","nextPageToken,files(id,name,mimeType,size)");
+    u.searchParams.set("pageSize","1000");
+    if(pt)u.searchParams.set("pageToken",pt);
+    const r=await fetch(u,{headers:{Authorization:"Bearer "+(tok?tok.t:"")}});const j=await r.json().catch(()=>({}));
+    if(!r.ok){const e=new Error((j.error&&j.error.message)||("HTTP "+r.status));e.code=r.status;throw e}
+    out=out.concat(j.files||[]);pt=j.nextPageToken||"";
+  }while(pt);
+  return out.sort((a,b)=>coll.compare(a.name,b.name));
+}
+
+/* Crawl: any folder holding audio is a book; its audio files are the chapters in name order. */
+let lib=ls.get("abp.lib",null);
+async function crawl(onStep){
+  const books=[];let done=0;
+  const walk=async(id,path)=>{
+    const kids=await list(id);done++;onStep(done,books.length);
+    const aud=kids.filter(isAudio),dirs=kids.filter(f=>f.mimeType===FOLDER);
+    if(aud.length)books.push({id,name:path[path.length-1]||"Audiobooks",author:path.length>1?path[0]:"",ch:aud.map(f=>({id:f.id,n:f.name,s:+f.size||0,m:f.mimeType}))});
+    for(let i=0;i<dirs.length;i+=6)await Promise.all(dirs.slice(i,i+6).map(d=>walk(d.id,path.concat(d.name))));
+  };
+  await walk(ROOT,[]);
+  books.sort((a,b)=>coll.compare(a.author,b.author)||coll.compare(a.name,b.name));
+  lib={at:Date.now(),books};ls.set("abp.lib",lib);
+}
+
+/* ---- Views ---- */
+let view={b:null,q:""};
+function header(){
+  if(view.b){const b=book(view.b);
+    $("hd").innerHTML=`<button class="back" id="bk">← All books</button><h1>${esc(nice(b.name))}</h1><p>${esc(b.author)} · ${b.ch.length} ${b.ch.length>1?"chapters":"chapter"}</p>`;
+    $("bk").onclick=()=>go(null);return}
+  $("hd").innerHTML=`<h1>Audiobook player</h1><p>Pick a book and it plays every chapter in order. Your place is remembered on this device.</p>
+  <div class="row" style="margin-top:14px"><input type="search" id="q" placeholder="Search title or author" aria-label="Search" value="${esc(view.q)}"><button class="btn" id="rf" title="Re-read the Drive folder">Refresh list</button><button class="btn" id="so">Sign out</button></div>`;
+  $("q").oninput=e=>{view.q=e.target.value;home()};$("rf").onclick=()=>{topUp();load(true)};$("so").onclick=signOut;
+}
+const book=id=>lib&&lib.books.find(b=>b.id===id);
+const pos=id=>ls.get("abp.pos",{})[id];
+function pct(b){const p=pos(b.id);if(!p)return 0;const tot=b.ch.reduce((a,c)=>a+c.s,0)||1;const before=b.ch.slice(0,p.i).reduce((a,c)=>a+c.s,0);const cur=b.ch[p.i]?b.ch[p.i].s*(p.d?p.t/p.d:0):0;return Math.min(100,Math.round((before+cur)/tot*100))}
+function tile(b){const p=pos(b.id),pc=pct(b);
+  return `<button class="bk" data-b="${esc(b.id)}" style="--h:${hue(b.author||b.name)}"><span class="st"></span><span class="bd"><b>${esc(nice(b.name))}</b><span>${esc(b.author)}${b.author?" · ":""}${b.ch.length} ch${p?` · chapter ${p.i+1}`:""}</span>${p?`<span class="prog"><i style="width:${pc}%"></i></span>`:""}</span></button>`}
+function home(){
+  const q=view.q.trim().toLowerCase();
+  const bs=lib.books.filter(b=>!q||(b.name+" "+b.author).toLowerCase().includes(q));
+  const P=ls.get("abp.pos",{});
+  const cont=lib.books.filter(b=>P[b.id]).sort((a,b)=>P[b.id].at-P[a.id].at).slice(0,4);
+  let h="";
+  if(cont.length&&!q)h+=`<h2>Continue listening</h2><div class="grid">${cont.map(tile).join("")}</div>`;
+  const g=new Map();bs.forEach(b=>{const k=b.author||"Other";if(!g.has(k))g.set(k,[]);g.get(k).push(b)});
+  h+=g.size?[...g].map(([k,v])=>`<h2>${esc(k)} <small>${v.length} ${v.length>1?"books":"book"}</small></h2><div class="grid">${v.map(tile).join("")}</div>`).join("")
+    :`<p class="msg">No books match “${esc(view.q)}”.</p>`;
+  h+=`<p class="small" style="margin-top:28px">${lib.books.length} ${lib.books.length===1?"book":"books"} · list read from Drive ${new Date(lib.at).toLocaleDateString()}</p>`;
+  $("main").innerHTML=h;
+}
+function bookView(){
+  const b=book(view.b);if(!b)return go(null);
+  const p=pos(b.id),playing=cur&&cur.b===b.id;
+  const ci=playing?cur.i:p?p.i:-1;
+  $("main").innerHTML=`<div class="row" style="margin-bottom:14px"><button class="btn pri" id="pl">${playing?(au.paused?"Resume":"Playing"):p?`Resume chapter ${p.i+1} at ${fmt(p.t)}`:"Play from the start"}</button>${p&&!playing?`<button class="btn" id="rs">Start over</button>`:""}</div>
+  <ol class="chs">${b.ch.map((c,i)=>`<li><button data-i="${i}" class="${i===ci?"on":""}"><span class="n">${i+1}</span><span>${esc(c.n.replace(/\.[^.]+$/,""))}</span><span class="z">${mb(c.s)}</span></button></li>`).join("")}</ol>`;
+  $("pl").onclick=()=>{topUp();if(playing){au.play().catch(()=>{});return}p?start(b.id,p.i,p.t):start(b.id,0,0)};
+  if($("rs"))$("rs").onclick=()=>start(b.id,0,0);
+}
+function go(id){view.b=id;try{history.replaceState(null,"",id?"#"+id:location.pathname)}catch(e){}render();scrollTo(0,0)}
+function render(){header();if(!lib)return;view.b?bookView():home()}
+$("main").addEventListener("click",e=>{
+  const t=e.target.closest(".bk");if(t)return go(t.dataset.b);
+  const c=e.target.closest(".chs button");if(c)start(view.b,+c.dataset.i,0);
+});
+
+/* ---- Player ---- */
+const au=$("au");let cur=null,sleepAt=0,sleepEnd=false,dragging=false;
+const src=c=>`stream/${encodeURIComponent(c.id)}?sz=${c.s}&mt=${encodeURIComponent(/^audio\//.test(c.m||"")?c.m:"audio/mpeg")}`;
+function start(bid,i,t){
+  const b=book(bid);if(!b||!b.ch[i])return;
+  if(!swOk){$("deck").hidden=false;$("nowB").textContent=nice(b.name);$("nowC").textContent="This browser can't stream from Drive here. Try Chrome, or reload the page once.";return}
+  cur={b:bid,i};au.src=src(b.ch[i]);au.playbackRate=+$("spd").value;
+  const go2=()=>{if(t)au.currentTime=t;au.removeEventListener("loadedmetadata",go2)};au.addEventListener("loadedmetadata",go2);
+  au.play().catch(()=>{});
+  $("deck").hidden=false;$("nowB").textContent=nice(b.name);$("nowC").textContent=`Chapter ${i+1} of ${b.ch.length}`;
+  if("mediaSession" in navigator)navigator.mediaSession.metadata=new MediaMetadata({title:`${nice(b.name)}: chapter ${i+1}`,artist:b.author,album:nice(b.name)});
+  savePos(true);if(view.b===bid)bookView();
+}
+function step(d){if(!cur)return;const b=book(cur.b);const n=cur.i+d;if(n>=0&&n<b.ch.length)start(cur.b,n,0)}
+function savePos(force){if(!cur)return;const P=ls.get("abp.pos",{});P[cur.b]={i:cur.i,t:force&&!au.currentTime?(P[cur.b]&&P[cur.b].i===cur.i?P[cur.b].t:0):au.currentTime,d:au.duration||0,at:Date.now()};ls.set("abp.pos",P)}
+au.addEventListener("ended",()=>{
+  if(sleepEnd){sleepEnd=false;$("slp").value="0";sleepLabel();const b=book(cur.b);if(cur.i+1<b.ch.length){cur.i++;au.src=src(b.ch[cur.i]);savePos(true);$("nowC").textContent=`Chapter ${cur.i+1} of ${b.ch.length}`}return}
+  const b=book(cur.b);if(cur.i+1<b.ch.length)step(1);else{const P=ls.get("abp.pos",{});delete P[cur.b];ls.set("abp.pos",P);$("nowC").textContent="Finished"}
+});
+let lastSave=0;
+au.addEventListener("timeupdate",()=>{
+  if(!dragging&&au.duration){$("seek").value=Math.round(au.currentTime/au.duration*1000)}
+  $("tCur").textContent=fmt(au.currentTime);$("tDur").textContent=fmt(au.duration);
+  if(Date.now()-lastSave>5000){lastSave=Date.now();savePos()}
+  if(sleepAt&&Date.now()>=sleepAt){au.pause();sleepAt=0;$("slp").value="0"}
+  sleepLabel();
+});
+const ppIcon=()=>{$("ppI").innerHTML=au.paused?'<path d="M8 5v14l11-7z"/>':'<path d="M6 5h4v14H6zm8 0h4v14h-4z"/>';$("pp").setAttribute("aria-label",au.paused?"Play":"Pause");if(view.b&&cur&&view.b===cur.b&&$("pl"))$("pl").textContent=au.paused?"Resume":"Playing"};
+au.addEventListener("play",ppIcon);au.addEventListener("pause",()=>{ppIcon();savePos()});
+/* When a chapter fails (usually the hour-long sign-in ran out), offer one tap to sign in again and carry on. */
+let failAt=null;
+au.addEventListener("error",()=>{if(!cur||!au.getAttribute("src"))return;failAt={b:cur.b,i:cur.i,t:au.currentTime||(pos(cur.b)||{}).t||0};
+  $("nowC").innerHTML=`Paused: Google sign-in needs renewing. <button class="btn pri" id="renew" style="height:36px;margin-left:6px">Tap to keep listening</button>`;
+  $("renew").onclick=()=>signIn("").then(()=>{const f=failAt;failAt=null;start(f.b,f.i,f.t)}).catch(e=>{$("nowC").textContent=e.message})});
+$("pp").onclick=()=>{topUp();au.paused?au.play().catch(()=>{}):au.pause()};
+$("rew").onclick=()=>{au.currentTime=Math.max(0,au.currentTime-15)};
+$("fwd").onclick=()=>{au.currentTime=Math.min(au.duration||1e9,au.currentTime+30)};
+$("prev").onclick=()=>au.currentTime>5?au.currentTime=0:step(-1);
+$("next").onclick=()=>step(1);
+$("nowT").onclick=()=>cur&&go(cur.b);
+$("seek").addEventListener("input",()=>{dragging=true;if(au.duration)$("tCur").textContent=fmt($("seek").value/1000*au.duration)});
+$("seek").addEventListener("change",()=>{dragging=false;if(au.duration)au.currentTime=$("seek").value/1000*au.duration});
+$("spd").value=String(ls.get("abp.spd","1"));
+$("spd").onchange=e=>{au.playbackRate=+e.target.value;ls.set("abp.spd",e.target.value)};
+function sleepLabel(){$("sleepL").textContent=sleepEnd?"Sleep: end of chapter":sleepAt?"Sleep in "+fmt((sleepAt-Date.now())/1000):""}
+$("slp").onchange=e=>{const v=+e.target.value;sleepEnd=v===-1;sleepAt=v>0?Date.now()+v*60000:0;sleepLabel()};
+if("mediaSession" in navigator){const m=navigator.mediaSession;
+  [["play",()=>au.play()],["pause",()=>au.pause()],["seekbackward",()=>$("rew").click()],["seekforward",()=>$("fwd").click()],["previoustrack",()=>step(-1)],["nexttrack",()=>step(1)]].forEach(([a,f])=>{try{m.setActionHandler(a,f)}catch(e){}})}
+addEventListener("pagehide",()=>savePos());
+
+/* ---- Start-up ---- */
+function signInView(msg){
+  $("hd").innerHTML=`<h1>Audiobook player</h1><p>Sign in with the Google account the Audiobooks folder is shared with.</p>`;
+  if(!cid()){
+    $("main").innerHTML=`<h2>Not set up yet</h2><p>This page needs its Google sign-in client ID. Paste it below to try it on this device.</p>
+    <form id="cf" class="row"><input type="text" id="cv" autocomplete="off" spellcheck="false" placeholder="…apps.googleusercontent.com" aria-label="Client ID"><button class="btn pri">Save</button></form>`;
+    $("cf").onsubmit=e=>{e.preventDefault();const v=$("cv").value.trim();if(v){ls.set("abp.cid",v);signInView("")}};return}
+  $("main").innerHTML=`${msg?`<div class="err">${esc(msg)}</div>`:""}<p style="margin-top:18px"><button class="btn pri" id="si">Sign in with Google</button></p>
+  <p class="small">The player only asks to <b>read</b> your Drive, so it can't change or delete anything. Google may warn that the app isn't verified. It's a private app, so choose Advanced, then continue.</p>`;
+  $("si").onclick=()=>signIn("").then(()=>load(true)).catch(e=>signInView(e.message));
+}
+async function load(force){
+  if(!live())return signInView("");
+  await shareTok();await swReady;
+  header();
+  if(lib&&!force){render();return}
+  $("main").innerHTML=`<p class="msg" id="ld">Reading the Drive folder…</p>`;
+  try{await crawl((n,b)=>{const l=$("ld");if(l)l.textContent=`Reading the Drive folder… ${n} folders checked, ${b} books found`});render()}
+  catch(e){
+    if(e.code===401){tok=null;ls.set("abp.tok",null);return signInView("Your sign-in ran out. Sign in again.")}
+    const m=String(e.message||e);
+    $("main").innerHTML=`<div class="err"><b>Couldn't read the Audiobooks folder.</b><br><code>${esc(m)}</code><br>${e.code===404?"This Google account doesn't have access to the folder. Ask Nick to share it with this account, or sign out and use the account it's shared with.":"Check your connection and try again."}</div><p class="row"><button class="btn" id="again">Try again</button><button class="btn" id="so2">Sign out</button></p>`;
+    $("again").onclick=()=>load(true);$("so2").onclick=signOut;
+  }
+}
+const h=location.hash.slice(1);if(h)view.b=h;
+load(false).then(()=>{if(view.b&&!book(view.b))go(null)});
+}
+</script>
+</body>
+</html>
