@@ -867,8 +867,8 @@ function libraryView() {
   $("srt").onchange = e => { view.srt = e.target.value; saveView(); libraryView(); };
   $("rf").onclick = () => refresh(true);
   if (!books.length) { $("main").innerHTML = `<p class="msg">${scanData ? "No audiobooks found in the folder yet." : "Reading the Drive folder…"}</p>`; return; }
-  const P = pos(), cont = books.filter(b => P[b.id]).sort((a, b) => P[b.id].at - P[a.id].at).slice(0, 4);
-  let h = cont.length && !view.q && !view.g && view.srt !== "recent" && view.grp !== "status" ? `<h2>Continue listening</h2><div class="grid">${cont.map(card).join("")}</div>` : "";
+  // Books in progress are on top of the shelf ("Continue reading", "Pick up where you left off").
+  let h = "";
   if (!r.length) h += `<p class="msg">No books match “${esc(view.q)}”${view.g ? " in " + esc(view.g) : ""}.</p>`;
   else h += shelves(r).map(({ name, books: bs }) => `<h2>${view.grp === "genre" ? `<i style="width:12px;height:12px;border-radius:50%;background:${gcol(name)};display:inline-block"></i>` : ""}${esc(name)} <small>${bs.length} ${bs.length > 1 ? "books" : "book"}</small></h2><div class="grid">${bs.map(card).join("")}</div>`).join("");
   $("main").innerHTML = h;
