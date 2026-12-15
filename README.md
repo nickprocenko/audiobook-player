@@ -1,7 +1,8 @@
 # Library
 
-A personal media library that runs as a web app (add it to the home screen). For now it holds
-audiobooks from a private Google Drive folder; movies, shows, comics and ebooks have tabs ready for later.
+A personal media library that runs as a web app (add it to the home screen). Each media type has its own
+Google Drive folder: Audiobooks and Sheet Music work now; Movies, Shows, Comics and Ebooks have tabs that list
+their folder until playback for them is added.
 
 ## What it does
 
@@ -17,11 +18,14 @@ audiobooks from a private Google Drive folder; movies, shows, comics and ebooks 
 - **Downloads (Settings):** smart downloads keep the books you've started, most recent first, up to a size you set with a slider (1 GB to start). A Download button keeps a chosen book. The book playing and chosen books don't count towards the limit. Wi-Fi only unless mobile data is switched on; finished books leave the phone; the app asks the browser for persistent storage.
 - **Corrections:** title, author, genre and which book a file belongs to can be changed in the app. The folder owner's fixes go to `library-corrections.json` in the Audiobooks folder, written with the `drive.file` permission (asked for on the first save only), so everyone the folder is shared with sees them. Other people's fixes stay on their own phone. Audio files are never changed.
 
+- **Sheet music:** PDFs anywhere in the Sheet Music folder (subfolders become sections). A score opens full screen with the screen kept awake; one page, or two side by side on a wide screen (button: Auto / 1 page / 2 pages). Turn pages by tapping the right side (forward) or left side (back), or with a Bluetooth page-turner pedal (arrow keys, Page Up/Down, Space or Enter). The last page is remembered, and opened scores are kept on the phone for offline use.
+
 ## Files
 
 - `index.html` – page and styles
-- `app.js` – library, auto-sort, lookups, player. Settings at the top: `CLIENT_ID`, `SOURCES` (the Audiobooks folder ID), `BOOKS_KEY` (optional Google Books key).
+- `app.js` – library, auto-sort, lookups, player. Settings at the top: `CLIENT_ID`, `SOURCES` (one Drive folder ID per media type), `BOOKS_KEY` (optional Google Books key).
 - `meta.js` – reads tags and chapter marks with small range requests, without downloading whole files
+- `vendor/pdfjs/` – Mozilla pdf.js 4.10 (Apache 2.0), draws sheet music pages
 - `sw.js` – service worker: adds the sign-in to audio and cover requests, keeps downloaded audio and covers, and lets the app open offline
 - `manifest.webmanifest`, `icon-*.png` – home-screen app
 

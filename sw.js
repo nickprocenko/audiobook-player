@@ -5,10 +5,10 @@
      blocks stay (smart downloads up to the size limit, books kept on purpose, the book playing).
    - img/<fileId>?mt=<mime>: cover images from Drive, cached for good.
    - The app's own files: network first, cache when offline, so the app opens without a connection. */
-const VERSION = "v3";
+const VERSION = "v4";
 const API = "https://www.googleapis.com/drive/v3/files/";
 const BLOCK = 2 * 1024 * 1024;
-const SHELL = ["./", "index.html", "app.js", "meta.js", "manifest.webmanifest", "icon-192.png", "icon-512.png"];
+const SHELL = ["./", "index.html", "app.js", "meta.js", "manifest.webmanifest", "icon-192.png", "icon-512.png", "vendor/pdfjs/pdf.min.mjs", "vendor/pdfjs/pdf.worker.min.mjs"];
 
 self.addEventListener("install", e => {
   self.skipWaiting();

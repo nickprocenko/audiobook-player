@@ -138,6 +138,21 @@ dialog::backdrop{background:rgba(0,0,0,.55)}
 .toast{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(210px + var(--safe-b));z-index:20;background:var(--ink);color:var(--bg);padding:10px 16px;border-radius:10px;max-width:min(92vw,460px);font-size:15px;box-shadow:0 6px 18px rgba(0,0,0,.3)}
 .toast[hidden]{display:none}
 .soon{padding:40px 0;max-width:52ch}
+.cv.note{display:flex;align-items:center;justify-content:center;font-size:34px;color:color-mix(in srgb,var(--g) 80%,#000)}
+.sv{position:fixed;inset:0;z-index:50;background:#fff;color:#111;display:flex;flex-direction:column;outline:none}
+.sv[hidden]{display:none}
+body.sv-on{overflow:hidden}
+.sv-top{display:flex;align-items:center;gap:10px;padding:calc(4px + env(safe-area-inset-top,0px)) 10px 4px;background:#f2f2f2;border-bottom:1px solid #ddd;font-size:14px;position:relative;z-index:2}
+.sv-top b{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.sv-top span{font-variant-numeric:tabular-nums;color:#555}
+.sv-top button{height:36px;min-width:36px;border-radius:18px;border:1px solid #ccc;background:#fff;color:#111;cursor:pointer;font-size:14px;padding:0 10px}
+.sv-pages{flex:1;min-height:0;display:flex;align-items:center;justify-content:center;gap:8px;overflow:hidden;padding-bottom:env(safe-area-inset-bottom,0px)}
+.sv-pages canvas{display:block;background:#fff;box-shadow:0 0 0 1px #eee}
+.sv-msg{color:#555;padding:20px;text-align:center}
+.sv-prev,.sv-next{position:absolute;top:48px;bottom:0;border:0;background:transparent;cursor:pointer;z-index:1;-webkit-tap-highlight-color:transparent}
+.sv-prev{left:0;width:30%}.sv-next{right:0;width:70%}
+.sv-prev.edge,.sv-next.edge{animation:edge .35s}
+@keyframes edge{0%{background:rgba(0,0,0,.08)}100%{background:transparent}}
 @media(max-width:600px){.stats{gap:16px}.stats b{font-size:22px}.shelf{min-height:150px}.sp{width:26px}.bar label.lab{flex:1 1 40%}.bar select{flex:1;min-width:0}.hero{grid-template-columns:92px minmax(0,1fr)}.hero .cv{width:92px;height:138px}.ctl{gap:4px}.ctl button,.ctl select{padding:0 9px}}
 </style>
 </head>
@@ -163,6 +178,11 @@ dialog::backdrop{background:rgba(0,0,0,.55)}
     <select id="spd" aria-label="Speed"><option value="0.8">0.8×</option><option value="1" selected>1×</option><option value="1.1">1.1×</option><option value="1.25">1.25×</option><option value="1.5">1.5×</option><option value="1.75">1.75×</option><option value="2">2×</option></select>
     <select id="slp" aria-label="Sleep timer"><option value="0">Sleep off</option><option value="15">15 min</option><option value="30">30 min</option><option value="60">60 min</option><option value="-1">End of chapter</option></select>
   </div>
+</div>
+<div class="sv" id="sv" hidden tabindex="-1" role="dialog" aria-label="Sheet music">
+  <div class="sv-top"><button id="svX" aria-label="Close">✕</button><b id="svT"></b><span id="svP"></span><button id="svTwo" aria-label="Pages shown at once">Auto</button></div>
+  <div class="sv-pages" id="svPages"></div>
+  <button class="sv-prev" id="svPrev" aria-label="Previous page"></button><button class="sv-next" id="svNext" aria-label="Next page"></button>
 </div>
 <audio id="au" preload="metadata"></audio>
 <dialog id="dlg"></dialog>

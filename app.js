@@ -2,11 +2,14 @@
 "use strict";
 /* ================= Settings ================= */
 const CLIENT_ID = "901612740006-v0v8p6717qvtiip7shukt1q0ndf2hs9u.apps.googleusercontent.com";
-// Media types. Only audiobooks have a Drive folder for now; the rest show as "coming later".
+// Media types, one Drive folder each. Audiobooks and sheet music work now; the others list what's in their folder.
 const SOURCES = [
   { type: "audio", label: "Audiobooks", root: "1Pi-5xCheXUYGYPjPNuwtAZCc4_AWLlsC" },
-  { type: "movies", label: "Movies" }, { type: "shows", label: "Shows" },
-  { type: "comics", label: "Comics" }, { type: "ebooks", label: "Ebooks" }
+  { type: "sheet", label: "Sheet music", root: "1vIJFwnsxFJnDtyIpCbasLkXYhDohCp4b" },
+  { type: "movies", label: "Movies", root: "1YNAc9VXove4OwZPAuvBNHIWb735XxroR" },
+  { type: "shows", label: "Shows", root: "1eUbASEg-Vgmq1orB3CNfDZnJWo4rk2jC" },
+  { type: "comics", label: "Comics", root: "1crRj7HiTCNeGEv2EpDj7OX0XdevLeiug" },
+  { type: "ebooks", label: "Ebooks", root: "1DTQI3PzfgNyJ_RP585BemwwyEEvZ7OSh" }
 ];
 const ROOT = SOURCES[0].root;
 const BOOKS_KEY = ""; // optional Google Books API key, for when the free lookup quota runs out
@@ -85,7 +88,7 @@ function quietRenew() {
   lastRenew = Date.now();
   return signIn("").then(() => { $("renewBox").innerHTML = ""; schedSync(500); }).catch(() => {});
 }
-document.addEventListener("click", e => { if (e.target.closest("button,.card,.sp") && !e.target.closest("#si")) quietRenew(); }, true);
+document.addEventListener("click", e => { if (e.target.closest("button,.card,.sp,#sv") && !e.target.closest("#si")) quietRenew(); }, true);
 
 let swOk = false;
 const swReady = ("serviceWorker" in navigator)
@@ -469,7 +472,7 @@ let status = "";
 function setStatus(s) { status = s; const el = $("status"); if (el) el.textContent = s; }
 
 function tabs() {
-  return `<nav class="tabs" aria-label="Media type">${SOURCES.map(s => `<button class="tab" data-tab="${s.type}" ${view.tab === s.type ? 'aria-current="page"' : ""}>${esc(s.label)}${s.root ? "" : " <small>soon</small>"}</button>`).join("")}</nav>`;
+  return `<nav class="tabs" aria-label="Media type">${SOURCES.map(s => `<button class="tab" data-tab="${s.type}" ${view.tab === s.type ? 'aria-current="page"' : ""}>${esc(s.label)}</button>`).join("")}</nav>`;
 }
 function shown() {
   const q = view.q.trim().toLowerCase();
@@ -549,12 +552,182 @@ function libraryView() {
   else h += shelves(r).map(({ name, books: bs }) => `<h2>${view.grp === "genre" ? `<i style="width:12px;height:12px;border-radius:50%;background:${gcol(name)};display:inline-block"></i>` : ""}${esc(name)} <small>${bs.length} ${bs.length > 1 ? "books" : "book"}</small></h2><div class="grid">${bs.map(card).join("")}</div>`).join("");
   $("main").innerHTML = h;
 }
-function soonView() {
-  const s = SOURCES.find(x => x.type === view.tab);
-  $("hd").innerHTML = `${tabs()}<h1>${esc(s.label)}</h1><p>Not connected yet.</p><div style="height:22px"></div>`;
-  $("bar").hidden = true;
-  $("main").innerHTML = `<div class="soon"><p>${esc(s.label)} will live here too, from their own Drive folder. For now the library holds audiobooks only.</p></div>`;
+/* ================= Other media folders =================
+   Each media type has its own Drive folder. Files are listed with their subfolder ("Bach/Cello Suites"). */
+const mediaData = ls.get("abp.media", {}); // type → { at, items: [{ id, n, p, mt, s, mime }] } | { err }
+const mediaBusy = {};
+async function walkFolder(root) {
+  const items = [], queue = [[root, ""]];
+  while (queue.length) {
+    const batch = queue.splice(0, 6);
+    await Promise.all(batch.map(async ([id, path]) => {
+      for (const k of await children(id)) {
+        if (k.mimeType === FOLDER) queue.push([k.id, path ? path + "/" + k.name : k.name]);
+        else items.push({ id: k.id, n: k.name, p: path, mt: k.modifiedTime, s: +k.size || 0, mime: k.mimeType });
+      }
+    }));
+  }
+  return items;
 }
+async function loadMedia(type, force) {
+  const s = SOURCES.find(x => x.type === type), d = mediaData[type];
+  if (mediaBusy[type] || !tok || (!force && d && d.at && Date.now() - d.at < 10 * 60e3)) return;
+  mediaBusy[type] = true; if (view.tab === type) softRender();
+  try { mediaData[type] = { at: Date.now(), items: await walkFolder(s.root) }; }
+  catch (e) { mediaData[type] = Object.assign({}, d, { err: e.code || e.message, at: Date.now() }); } // retried on Refresh or after 10 minutes
+  mediaBusy[type] = false; ls.set("abp.media", mediaData);
+  if (view.tab === type && !view.b) softRender();
+}
+function mediaHead(s, count, noun) {
+  return `${tabs()}<h1>${esc(s.label)}</h1>
+    <div class="stats"><div><b>${count}</b>${noun}</div><span class="status">${mediaBusy[s.type] ? "Checking Drive…" : ""}</span><button class="btn" id="mrf" title="Check Drive for new files">Refresh</button><button class="btn" id="opts">Settings</button></div><div style="height:22px"></div>`;
+}
+function mediaWire(s) { $("mrf").onclick = () => loadMedia(s.type, true); $("opts").onclick = () => { view.page = "settings"; render(); scrollTo(0, 0); }; }
+function mediaError(s, d) {
+  return d && d.err && !(d.items && d.items.length) ? `<div class="err"><b>Couldn't read the ${esc(s.label)} folder.</b><br>${d.err === 404 ? "This Google account can't see it yet. Ask Nick to share the folder with this account." : "Check your connection and tap Refresh."}</div>` : "";
+}
+function soonView() {
+  const s = SOURCES.find(x => x.type === view.tab), d = mediaData[s.type], n = d && d.items ? d.items.length : 0;
+  loadMedia(s.type);
+  $("hd").innerHTML = mediaHead(s, n, n === 1 ? "file" : "files");
+  $("bar").hidden = true;
+  $("main").innerHTML = mediaError(s, d) || `<div class="soon">${!d ? "<p>Reading the folder…</p>" : n
+    ? `<p>${n} ${n === 1 ? "file is" : "files are"} in your ${esc(s.label)} folder. Playing ${esc(s.label.toLowerCase())} in the app comes in a later update.</p><ul class="files">${d.items.slice(0, 50).map(f => `<li>${esc((f.p ? f.p + "/" : "") + f.n)}</li>`).join("")}</ul>`
+    : `<p>Nothing here yet. Put ${esc(s.label.toLowerCase())} in the <b>${esc(s.label)}</b> folder in Google Drive and they'll show up here.</p>`}</div>`;
+  mediaWire(s);
+}
+
+/* ================= Sheet music ================= */
+const isPdf = f => f.mime === "application/pdf" || /\.pdf$/i.test(f.n);
+let spos = ls.get("abp.sheetPos", {}); // id → { p: page, n: pages, at }
+const scores = () => ((mediaData.sheet || {}).items || []).filter(isPdf);
+function scoreCard(f) {
+  const sp = spos[f.id], g = hue(f.p || "x");
+  return `<button class="card" data-s="${esc(f.id)}" style="--g:hsl(${g} 40% 45%)"><span class="st"></span><span class="cv note" aria-hidden="true">♪</span><span class="bd">
+    <b>${esc(stem(f.n))}</b><span class="meta">${esc(f.p || "Sheet Music")}</span>
+    <span class="tags">${sp && sp.n ? `<span class="tag n">${sp.n} ${sp.n === 1 ? "page" : "pages"}</span>` : ""}${sp ? `<span class="tag n">Last on page ${sp.p}</span>` : ""}</span></span></button>`;
+}
+function sheetView() {
+  const s = SOURCES.find(x => x.type === "sheet"), d = mediaData.sheet, all = scores();
+  loadMedia("sheet");
+  $("hd").innerHTML = mediaHead(s, all.length, all.length === 1 ? "score" : "scores");
+  $("bar").hidden = false;
+  $("bar").innerHTML = `<div class="row"><input type="search" id="sq" placeholder="Search titles and folders" aria-label="Search sheet music" value="${esc(view.sq || "")}"></div>`;
+  $("sq").oninput = e => { view.sq = e.target.value; sheetList(); };
+  mediaWire(s);
+  sheetList();
+}
+function sheetList() {
+  const s = SOURCES.find(x => x.type === "sheet"), d = mediaData.sheet, q = norm(view.sq || "");
+  const err = mediaError(s, d); if (err) { $("main").innerHTML = err; return; }
+  if (!d || !d.items) { $("main").innerHTML = `<p class="msg">Reading the Sheet Music folder…</p>`; return; }
+  const all = scores();
+  if (!all.length) { $("main").innerHTML = `<div class="soon"><p>No sheet music yet. Put PDFs in the <b>Sheet Music</b> folder in Google Drive (subfolders are fine: they become sections). Then tap Refresh.</p></div>`; return; }
+  const r = all.filter(f => !q || norm(f.p + " " + f.n).includes(q)).sort((a, b) => coll.compare(a.p, b.p) || coll.compare(stem(a.n), stem(b.n)));
+  const recent = all.filter(f => spos[f.id]).sort((a, b) => spos[b.id].at - spos[a.id].at).slice(0, 4);
+  let h = recent.length && !q ? `<h2>Recently opened</h2><div class="grid">${recent.map(scoreCard).join("")}</div>` : "";
+  if (!r.length) h += `<p class="msg">No sheet music matches “${esc(view.sq)}”.</p>`;
+  const m = new Map(); r.forEach(f => { const k = f.p || ""; if (!m.has(k)) m.set(k, []); m.get(k).push(f); });
+  h += [...m].map(([k, fs]) => `<h2>${esc(k || "Sheet Music")} <small>${fs.length}</small></h2><div class="grid">${fs.map(scoreCard).join("")}</div>`).join("");
+  $("main").innerHTML = h;
+}
+
+// Full-screen score viewer: one page (or two side by side when the screen is wide), turned by tap or a page-turner pedal.
+let pdfjsP = null, sv = null, wake = null;
+const loadPdfjs = () => pdfjsP || (pdfjsP = import(new URL("vendor/pdfjs/pdf.min.mjs", location.href).href).then(m => {
+  m.GlobalWorkerOptions.workerSrc = new URL("vendor/pdfjs/pdf.worker.min.mjs", location.href).href; return m;
+}).catch(e => { pdfjsP = null; throw e; }));
+async function scoreBytes(f) {
+  const c = await caches.open("abp-pdf"), key = new URL("pdf/" + f.id + "?m=" + encodeURIComponent(f.mt || ""), location.href).href;
+  const hit = await c.match(key); if (hit) return hit.arrayBuffer();
+  const r = await fetch(`${API}/files/${encodeURIComponent(f.id)}?alt=media`, { headers: { Authorization: "Bearer " + (tok ? tok.t : "") } });
+  if (!r.ok) { const e = new Error("HTTP " + r.status); e.code = r.status; throw e; }
+  const buf = await r.arrayBuffer();
+  // Keep it for offline use; drop older copies of the same file.
+  for (const k of await c.keys()) if (k.url.includes("/pdf/" + f.id + "?") && k.url !== key) c.delete(k);
+  await c.put(key, new Response(buf.slice(0), { headers: { "Content-Type": "application/pdf" } }));
+  return buf;
+}
+async function keepAwake() { try { if (navigator.wakeLock && sv && document.visibilityState === "visible") wake = await navigator.wakeLock.request("screen"); } catch (e) {} }
+document.addEventListener("visibilitychange", () => { if (sv && document.visibilityState === "visible") keepAwake(); });
+async function openScore(id) {
+  const f = scores().find(x => x.id === id); if (!f) return;
+  const el = $("sv");
+  sv = { f, doc: null, page: (spos[id] || {}).p || 1, two: ls.get("abp.sheetTwo", "auto"), cache: new Map(), gen: 0 };
+  el.hidden = false; document.body.classList.add("sv-on");
+  $("svT").textContent = stem(f.n); $("svP").textContent = ""; $("svPages").innerHTML = `<p class="sv-msg">Opening…</p>`;
+  try { await document.documentElement.requestFullscreen({ navigationUI: "hide" }); } catch (e) {}
+  keepAwake(); el.focus();
+  try {
+    const [pdfjs, buf] = await Promise.all([loadPdfjs(), scoreBytes(f)]);
+    if (!sv || sv.f !== f) return;
+    sv.doc = await pdfjs.getDocument({ data: new Uint8Array(buf), isEvalSupported: false }).promise;
+    sv.page = Math.min(Math.max(1, sv.page), sv.doc.numPages);
+    showPages();
+  } catch (e) {
+    if (sv && sv.f === f) $("svPages").innerHTML = `<p class="sv-msg">Couldn't open this score. ${e.code === 401 ? "Sign-in needs renewing: close, tap anything, and try again." : e.code === 404 ? "This account can't see the file." : "Check your connection and try again."}</p>`;
+  }
+}
+function closeScore() {
+  if (!sv) return;
+  sv = null; $("sv").hidden = true; document.body.classList.remove("sv-on"); $("svPages").innerHTML = "";
+  if (wake) { wake.release().catch(() => {}); wake = null; }
+  if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+  if (view.tab === "sheet" && !view.page) sheetList();
+}
+const perView = () => sv && (sv.two === "two" || (sv.two === "auto" && innerWidth > innerHeight && innerWidth >= 700)) ? 2 : 1;
+async function renderPage(n, w, h) {
+  const key = n + "@" + w + "x" + h; if (sv.cache.has(key)) return sv.cache.get(key);
+  const p = (async () => {
+    const pg = await sv.doc.getPage(n), v1 = pg.getViewport({ scale: 1 });
+    const scale = Math.min(w / v1.width, h / v1.height), dpr = Math.min(devicePixelRatio || 1, 3);
+    const v = pg.getViewport({ scale: scale * dpr }), c = document.createElement("canvas");
+    c.width = Math.floor(v.width); c.height = Math.floor(v.height);
+    c.style.width = Math.floor(v.width / dpr) + "px"; c.style.height = Math.floor(v.height / dpr) + "px";
+    c.setAttribute("aria-label", "Page " + n); c.setAttribute("role", "img");
+    await pg.render({ canvasContext: c.getContext("2d"), viewport: v }).promise;
+    return c;
+  })();
+  sv.cache.set(key, p);
+  if (sv.cache.size > 12) sv.cache.delete(sv.cache.keys().next().value);
+  return p;
+}
+async function showPages() {
+  if (!sv || !sv.doc) return;
+  const k = perView(), N = sv.doc.numPages, box = $("svPages"), gen = ++sv.gen;
+  const W = Math.floor(box.clientWidth / k) - (k > 1 ? 4 : 0), H = box.clientHeight;
+  const ns = []; for (let i = 0; i < k && sv.page + i <= N; i++) ns.push(sv.page + i);
+  const cs = await Promise.all(ns.map(n => renderPage(n, W, H)));
+  if (!sv || gen !== sv.gen) return;
+  box.replaceChildren(...cs);
+  $("svP").textContent = ns.length > 1 ? `${ns[0]}–${ns[ns.length - 1]} / ${N}` : `${ns[0]} / ${N}`;
+  spos[sv.f.id] = { p: sv.page, n: N, at: Date.now() }; ls.set("abp.sheetPos", spos);
+  // Get the next turn ready so it's instant.
+  for (let i = 0; i < k; i++) if (sv.page + k + i <= N) renderPage(sv.page + k + i, W, H).catch(() => {});
+}
+function turn(dir) {
+  if (!sv || !sv.doc) return;
+  const k = perView(), N = sv.doc.numPages, to = Math.min(Math.max(1, sv.page + dir * k), Math.max(1, N - (k > 1 && N > 1 ? 1 : 0)));
+  if (to === sv.page) { flashEdge(dir); return; }
+  sv.page = to; showPages();
+}
+function flashEdge(dir) { const b = $(dir > 0 ? "svNext" : "svPrev"); b.classList.remove("edge"); void b.offsetWidth; b.classList.add("edge"); }
+$("svX").onclick = closeScore;
+$("svPrev").onclick = () => turn(-1);
+$("svNext").onclick = () => turn(1);
+$("svTwo").onclick = () => { if (!sv) return; sv.two = { auto: "one", one: "two", two: "auto" }[sv.two]; ls.set("abp.sheetTwo", sv.two); $("svTwo").textContent = { auto: "Auto", one: "1 page", two: "2 pages" }[sv.two]; showPages(); };
+$("svTwo").textContent = { auto: "Auto", one: "1 page", two: "2 pages" }[ls.get("abp.sheetTwo", "auto")];
+// Page-turner pedals act as a keyboard: arrows, Page Up/Down, Space or Enter.
+document.addEventListener("keydown", e => {
+  if (!sv || e.altKey || e.ctrlKey || e.metaKey) return;
+  const next = ["ArrowRight", "ArrowDown", "PageDown", " ", "Enter"].includes(e.key), prev = ["ArrowLeft", "ArrowUp", "PageUp", "Backspace"].includes(e.key);
+  if (e.key === "Escape") { e.preventDefault(); return closeScore(); }
+  if (!next && !prev) return;
+  e.preventDefault(); if (e.repeat) return;
+  turn(next ? 1 : -1);
+});
+addEventListener("resize", () => { if (sv && sv.doc) { clearTimeout(sv.rz); sv.rz = setTimeout(() => { if (sv) { sv.cache.clear(); showPages(); } }, 150); } });
+document.addEventListener("fullscreenchange", () => { if (sv && !document.fullscreenElement) { /* still open as a full-window view */ } });
 function bookView() {
   const b = byId.get(view.b); if (!b) { view.b = null; return render(); }
   const p = pos()[b.id], playing = cur && cur.b === b.id;
@@ -580,6 +753,7 @@ function softRender() { const a = document.activeElement; if ((a && a.id === "q"
 function render() {
   if (view.page === "settings") return settingsView();
   if (view.b) return bookView();
+  if (view.tab === "sheet") return sheetView();
   if (view.tab !== "audio") return soonView();
   libraryView();
 }
@@ -593,6 +767,7 @@ document.addEventListener("click", e => {
   const ch = e.target.closest(".chip"); if (ch) { view.g = ch.dataset.g; saveView(); return libraryView(); }
   const sp = e.target.closest(".sp");
   if (sp) { const el = document.getElementById("c" + sp.dataset.b); if (el) { el.scrollIntoView({ behavior: matchMedia("(prefers-reduced-motion:reduce)").matches ? "auto" : "smooth", block: "center" }); el.classList.remove("flash"); void el.offsetWidth; el.classList.add("flash"); } return; }
+  const sc = e.target.closest(".card[data-s]"); if (sc) return openScore(sc.dataset.s);
   const c = e.target.closest(".card"); if (c) return go(c.dataset.b);
   const u = e.target.closest(".chs button"); if (u && view.b) return start(view.b, +u.dataset.u);
 });
