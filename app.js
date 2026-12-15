@@ -11,7 +11,7 @@ const SOURCES = [
 const ROOT = SOURCES[0].root;
 const BOOKS_KEY = ""; // optional Google Books API key, for when the free lookup quota runs out
 const RESCAN_H = 6;
-const SCAN_V = 2; // bump when a scan learns something new about books (2: series, date added)
+const SCAN_V = 3; // bump when a scan learns something new about books (2: series, date added; 3: folder names beat tags)
 
 const SCOPE = "https://www.googleapis.com/auth/drive.readonly";
 const API = "https://www.googleapis.com/drive/v3";
@@ -154,7 +154,8 @@ function nameKey(name) {
   return { key: norm(before), lead: false, text: before };
 }
 const DISC = /^(cd|disc|disk|part|pt)\s*[-_.]?\s*\d+$/i;
-const FOLDER_PAT = /^\s*\d+\s*-\s*(.+?)\s*-\s*(.+?)\s*-\s*(\d{4})\s*$/;
+// "N - Title - Author - Year"; a dash inside a title ("Slaughterhouse-Five") has no space next to it.
+const FOLDER_PAT = /^\s*\d+\s*-\s*(.+?)(?:\s+-\s*|\s*-\s+)(.+?)(?:\s+-\s*|\s*-\s+)(\d{4})\s*$/;
 function fromText(text, hints) {
   const segs = String(text).split(/\s+-\s+|\s*_\s*|\s+–\s+/).map(s => s.replace(/[(\[].*?[)\]]/g, "").replace(/[-–\s]+$/, "").trim())
     .filter(s => s && !/^(book|vol|volume|part|disc|cd|d|pt)?\s*\d+$/i.test(s) && !/^[A-Z0-9]{2,8}$/.test(s));
@@ -164,6 +165,8 @@ function fromText(text, hints) {
   return { title: rest[0] || "", author };
 }
 
+// "042 - Dune", "3- Foundation", "07. Neuromancer": a list number in front of a title is not part of it.
+const listless = t => String(t || "").replace(/^\s*(?:\d{1,3}\s*[-–.)_]+|0\d{1,2}\s)\s*(?=[A-Za-z"'(])/, "").trim() || String(t || "");
 // Series: "Title (Series, Book 1)", "Series Book 1 - Title", tags like "Series #1".
 const SER_IN = /\s*[(\[]([^()\[\]]*?[a-z][^()\[\]]*?),?\s+(?:book|bk\.?|vol\.?|volume|part|#)\s*(\d+(?:\.\d+)?)[)\]]\s*$/i;
 const SER_LEAD = /^(.*?[a-z].*?),?\s+(?:book|bk\.?|vol\.?|volume|#)\s*(\d+(?:\.\d+)?)\s*[-:–]\s*(.+)$/i;
@@ -280,17 +283,24 @@ async function scan(progress, partial) {
     const text = c.text || stem(c.files[0].name);
     // A book folder named after the book ("03 The Hero of Ages") is not a hint for the author.
     const named = fromText(text, hints.concat(alone && sim(fo.name, text) >= 0.5 ? [] : [fo.name]));
-    let title = t.album || (c.files.length === 1 && t.title) || (pat && pat[1]) || named.title || (alone && c.folder !== ROOT ? fo.name : "") || stem(c.files[0].name);
+    // Folders named "N - Title - Author - Year" (or tags copying that) were sorted by hand: they beat the tags.
+    const albumPat = FOLDER_PAT.exec(t.album || ""), curated = pat || albumPat;
+    let title = (curated && curated[1]) || t.album || (c.files.length === 1 && t.title) || named.title || (alone && c.folder !== ROOT ? fo.name : "") || stem(c.files[0].name);
+    title = listless(title);
     title = String(title).replace(/\s*\((unabridged|abridged)\)\s*$/i, "").trim();
     let ser = seriesOfTags(t);
     const inT = seriesInTitle(title);
     if (inT) { title = inT.title || title; if (!ser) ser = inT; }
-    const author = t.albumArtist || t.artist || (pat && pat[2]) || named.author || (top && top !== fo.name ? top : alone && c.folder !== ROOT && fo.path.length === 1 ? fo.name : "") || "";
-    const year = (String(t.year || "").match(/\d{4}/) || [])[0] || (pat && pat[3]) || "";
+    // An author folder at the top beats the artist tag (often the narrator or the uploader),
+    // unless the tag is the same person written out in full ("J martin" vs "George R. R. Martin").
+    const tagA = t.albumArtist || t.artist || "", topA = top && top !== fo.name ? top : "";
+    const author = (curated && curated[2]) || (topA ? (tagA && lastName(tagA) === lastName(topA) && toks(tagA).length >= toks(topA).length ? tagA : topA) : "")
+      || tagA || named.author || (alone && c.folder !== ROOT && fo.path.length === 1 ? fo.name : "") || "";
+    const year = (curated && curated[3]) || (String(t.year || "").match(/\d{4}/) || [])[0] || "";
     if (!ser && alone) ser = seriesInTitle(fo.name);
     // Author/Series/01 Book: a numbered book folder next to other book folders, under a folder that isn't the author.
     const up = alone && fo.parent && fo.parent !== ROOT && folders.get(fo.parent), ln = LEAD_NUM.exec(fo.name);
-    if (!ser && up && ln && !DISC.test(fo.name) && !(author && (sim(up.name, author) >= 0.5 || lastName(up.name) === lastName(author)))
+    if (!ser && !pat && up && ln && !DISC.test(fo.name) && !(author && (sim(up.name, author) >= 0.5 || lastName(up.name) === lastName(author)))
       && merged.filter(x => x.folder !== c.folder && (folders.get(x.folder) || {}).parent === fo.parent).length >= 1) {
       ser = { series: up.name, num: +ln[1] };
       if (title === fo.name) title = fo.name.slice(ln[0].length).replace(/^\s*[-.):_–]?\s*/, "") || title;
@@ -422,7 +432,7 @@ function rebuild() {
     b.files.sort((x, y) => coll.compare(x.p + "/" + x.n, y.p + "/" + y.n));
     const L = (!b.solo && look[b.key] && !look[b.key].none) ? look[b.key] : {};
     const E = ed.b[b.id] || {};
-    let title = E.title || L.title || b.title, series = E.series != null ? E.series : b.series || "", num = E.num != null ? +E.num || 0 : b.num || 0;
+    let title = E.title || listless(L.title || b.title), series = E.series != null ? E.series : b.series || "", num = E.num != null ? +E.num || 0 : b.num || 0;
     const inT = !E.title && seriesInTitle(title);
     if (inT && inT.title) { title = inT.title; if (!series && E.series == null) { series = inT.series; num = inT.num; } }
     const cs = b.files.map(f => f.c || 0).filter(Boolean);
@@ -857,6 +867,7 @@ au.addEventListener("timeupdate", () => {
   const uu = unit(), dur = (uu.e != null ? uu.e : au.duration) - uu.s, rel = au.currentTime - uu.s;
   if (!dragging && dur > 0) $("seek").value = Math.round(rel / dur * 1000);
   $("tCur").textContent = fmt(rel); $("tDur").textContent = fmt(dur);
+  $("mbar").style.width = (dur > 0 ? Math.min(100, rel / dur * 100) : 0) + "%";
   if (Date.now() - (au._saved || 0) > 5000) { au._saved = Date.now(); savePos(); }
   if (sleepAt && Date.now() >= sleepAt) { au.pause(); sleepAt = 0; $("slp").value = "0"; }
   sleepLabel();
@@ -877,8 +888,8 @@ au.addEventListener("ended", () => {
   }
 });
 const ppIcon = () => {
-  $("ppI").innerHTML = au.paused ? '<path d="M8 5v14l11-7z"/>' : '<path d="M6 5h4v14H6zm8 0h4v14h-4z"/>';
-  $("pp").setAttribute("aria-label", au.paused ? "Play" : "Pause");
+  $("ppI").innerHTML = $("mppI").innerHTML = au.paused ? '<path d="M8 5v14l11-7z"/>' : '<path d="M6 5h4v14H6zm8 0h4v14h-4z"/>';
+  $("pp").setAttribute("aria-label", au.paused ? "Play" : "Pause"); $("mpp").setAttribute("aria-label", au.paused ? "Play" : "Pause");
   if ("mediaSession" in navigator) navigator.mediaSession.playbackState = au.paused ? "paused" : "playing";
   if (view.b && cur && view.b === cur.b && $("pl")) $("pl").textContent = au.paused ? "Resume" : "Playing";
 };
@@ -899,6 +910,26 @@ $("fwd").onclick = () => skipBy(30);
 $("prev").onclick = () => { const u = unit(); if (!u) return; au.currentTime - u.s > 5 ? (au.currentTime = u.s) : step(-1); };
 $("next").onclick = () => step(1);
 $("nowT").onclick = () => cur && go(cur.b);
+// Mini player: a slim bar (cover, title, play/pause) so the library can be browsed while a book plays.
+let mini = ls.get("abp.mini", false);
+function setMini(v) {
+  mini = !!v; ls.set("abp.mini", mini);
+  $("deck").classList.toggle("mini", mini); document.body.classList.toggle("mini-on", mini);
+  $("fold").setAttribute("aria-label", mini ? "Expand player" : "Minimize player");
+  $("nowT").title = mini ? "Expand player" : "Open this book";
+}
+setMini(mini);
+$("fold").onclick = e => { e.stopPropagation(); setMini(!mini); };
+$("mpp").onclick = e => { e.stopPropagation(); playPause(); };
+// In the mini bar, a tap anywhere but play/pause opens the full player.
+$("deck").addEventListener("click", e => { if (mini && !e.target.closest("#mpp,#fold")) { e.stopPropagation(); setMini(false); } }, true);
+// Swipe up to expand, swipe down on the top row to minimize.
+let swY = null;
+$("deck").addEventListener("touchstart", e => { swY = e.target.closest("#seek,select") ? null : e.touches[0].clientY; }, { passive: true });
+$("deck").addEventListener("touchend", e => {
+  if (swY == null) return; const dy = e.changedTouches[0].clientY - swY; swY = null;
+  if (mini && dy < -30) setMini(false); else if (!mini && dy > 40) setMini(true);
+}, { passive: true });
 $("seek").addEventListener("input", () => { dragging = true; const u = unit(); if (u) { const dur = (u.e != null ? u.e : au.duration) - u.s; $("tCur").textContent = fmt($("seek").value / 1000 * dur); } });
 $("seek").addEventListener("change", () => { dragging = false; const u = unit(); if (u) { const dur = (u.e != null ? u.e : au.duration) - u.s; if (dur > 0) au.currentTime = u.s + $("seek").value / 1000 * dur; } });
 $("spd").value = String(ls.get("abp.spd", "1"));

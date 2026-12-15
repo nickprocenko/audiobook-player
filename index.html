@@ -91,10 +91,21 @@ button:focus-visible,select:focus-visible,input:focus-visible,a:focus-visible{ou
 .chs .on{background:color-mix(in srgb,var(--acc) 12%,transparent);font-weight:600}
 .deck{position:fixed;left:0;right:0;bottom:0;z-index:9;background:var(--shelf);color:#eef1f6;padding:12px max(4vw,14px) calc(12px + var(--safe-b));box-shadow:0 -6px 20px rgba(0,0,0,.3)}
 .deck[hidden]{display:none}
-.now{display:grid;grid-template-columns:40px minmax(0,1fr) auto;gap:10px;align-items:center;font-size:14px;color:#aab3c5}
+.now{display:grid;grid-template-columns:40px minmax(0,1fr) auto auto;gap:10px;align-items:center;font-size:14px;color:#aab3c5}
 .now img,.now .ph{width:40px;height:58px;border-radius:3px;object-fit:cover;background:#33405a}
 .now b{color:#fff;font-size:15px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;display:block}
 .now .tt{cursor:pointer}
+.now #sleepL{display:block}
+.now .fold,.now .mpp{width:44px;height:44px;border-radius:22px;border:1px solid #33405a;background:#232a3d;color:#fff;cursor:pointer;padding:0}
+.now .fold svg,.now .mpp svg{width:24px;height:24px;fill:currentColor;display:block;margin:auto}
+.now .mpp{display:none;background:var(--acc);border:0}
+.mbar{position:absolute;left:0;top:0;height:3px;width:0;background:var(--acc);display:none}
+.deck{touch-action:pan-x}
+.deck.mini{padding-top:8px;padding-bottom:calc(8px + var(--safe-b));cursor:pointer}
+.deck.mini .seek,.deck.mini .times,.deck.mini .ctl{display:none}
+.deck.mini .mpp,.deck.mini .mbar{display:block}
+.deck.mini .fold svg{transform:rotate(180deg)}
+body.mini-on{padding-bottom:calc(96px + var(--safe-b))}
 .seek{width:100%;accent-color:var(--acc);height:28px;margin:6px 0 0}
 .times{display:flex;justify-content:space-between;font-size:13px;color:#aab3c5;font-variant-numeric:tabular-nums;margin-top:-4px}
 .ctl{display:flex;justify-content:center;align-items:center;gap:6px;margin-top:4px;flex-wrap:wrap}
@@ -136,7 +147,10 @@ dialog::backdrop{background:rgba(0,0,0,.55)}
 <main class="band" id="main"></main>
 
 <div class="deck" id="deck" hidden>
-  <div class="now"><span id="nowArt" class="ph"></span><div class="tt" id="nowT" title="Open this book"><b id="nowB"></b><span id="nowC"></span></div><span id="sleepL" class="small"></span></div>
+  <i class="mbar" id="mbar"></i>
+  <div class="now"><span id="nowArt" class="ph"></span><div class="tt" id="nowT" title="Open this book"><b id="nowB"></b><span id="nowC"></span><span id="sleepL" class="small"></span></div>
+    <button class="mpp" id="mpp" aria-label="Play"><svg viewBox="0 0 24 24" id="mppI"><path d="M8 5v14l11-7z"/></svg></button>
+    <button class="fold" id="fold" aria-label="Minimize player"><svg viewBox="0 0 24 24"><path d="M7.4 8.6 12 13.2l4.6-4.6L18 10l-6 6-6-6z"/></svg></button></div>
   <div id="renewBox"></div>
   <input type="range" class="seek" id="seek" min="0" max="1000" value="0" aria-label="Position in chapter">
   <div class="times"><span id="tCur">0:00</span><span id="tDur">0:00</span></div>
