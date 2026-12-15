@@ -678,38 +678,115 @@ function sugItems() {
   if (opts.sugg) sugPicks().slice(0, 10 - out.length).forEach(x => out.push({ b: x.b, why: x.why, k: "sug" }));
   return out;
 }
+const slideHTML = (b, i, n) => `<div class="sug-c" data-i="${i}" data-sb="${esc(b.id)}" style="--g:${gcol(b.genre)}" role="group" aria-roledescription="slide" aria-label="${esc(b.title)}${n ? `, ${i + 1} of ${n}` : ""}">
+      ${b.cover ? coverImg(b, "sug-cv") : `<span class="sug-cv ph"><b>${esc(b.title)}</b><small>${esc(b.author)}</small></span>`}</div>`;
+const normalSlides = () => sugList.map(({ b }, i) => slideHTML(b, i, sugList.length)).join("");
 function sugHTML(ps) {
   sugList = ps;
   if (!ps.length) return "";
   sugIdx = ((sugIdx % ps.length) + ps.length) % ps.length;
-  return `<section class="sug" id="sug" aria-roledescription="carousel" aria-label="Books for you"><span class="sug-lab">${ps.some(x => x.k === "sug") ? "Suggested for you" : "Your books"}</span>
-    <div class="sug-track" id="sugT">${ps.map(({ b }, i) => `<div class="sug-c" data-i="${i}" data-sb="${esc(b.id)}" style="--g:${gcol(b.genre)}" role="group" aria-roledescription="slide" aria-label="${esc(b.title)}, ${i + 1} of ${ps.length}">
-      ${b.cover ? coverImg(b, "sug-cv") : `<span class="sug-cv ph"><b>${esc(b.title)}</b><small>${esc(b.author)}</small></span>`}</div>`).join("")}</div>
-    <div class="sug-plank"></div>
+  return `<section class="sug" id="sug" aria-roledescription="carousel" aria-label="Books for you">
     <div class="sug-in" id="sugIn" aria-live="polite"></div>
-    ${ps.length > 1 ? `<div class="sug-dots" role="tablist">${ps.map((x, i) => `<button class="sug-dot" data-d="${i}" aria-label="${esc(x.b.title)}"></button>`).join("")}</div>` : ""}</section>`;
+    ${ps.length > 1 ? `<div class="sug-dots" role="tablist">${ps.map((x, i) => `<button class="sug-dot" data-d="${i}" aria-label="${esc(x.b.title)}"></button>`).join("")}</div>` : `<div class="sug-dots"></div>`}
+    <div class="sug-track" id="sugT">${normalSlides()}</div></section>`;
 }
+const gTag = b => `<span class="sug-g" style="--g:${gcol(b.genre)}">${esc(b.genre)}</span>`;
 function sugInfo() {
-  const el = $("sugIn"), it = sugList[sugIdx]; if (!el || !it) return;
+  const el = $("sugIn"); if (!el) return;
+  let it = sugList[sugIdx];
+  if (follow) {
+    const b = byId.get(follow.ids[follow.idx]); if (!b) return;
+    const p = pos()[b.id];
+    const bits = [b.series ? `${b.series}${b.num ? " #" + b.num : ""}` : "", fin[b.id] ? finText(b.id) : p ? `${pct(b)}% heard` : "Not started", b.units.length > 1 ? `${b.units.length} chapters` : ""].filter(Boolean);
+    it = { b, why: "On the shelf", k: "shelf", desc: bits.join(" · ") };
+  }
+  if (!it) return;
   const b = it.b, p = pos()[b.id];
-  el.innerHTML = `<span class="sug-why">${esc(it.why)}</span><b>${esc(b.title)}</b><span class="meta">${esc(b.author)}${b.year ? " · " + b.year : ""}${p ? ` · ${pct(b)}% heard` : ""}</span>
-    <span class="sug-acts"><button class="btn pri sug-play" data-sp="${esc(b.id)}">${p ? "Resume" : "Play"}</button>${it.k === "sug" ? `<button class="sug-x" data-sx="${esc(b.id)}" aria-label="Not interested in ${esc(b.title)}" title="Not interested">✕</button>` : ""}</span>`;
+  el.innerHTML = `<span class="sug-why">${esc(it.why)}</span><b>${esc(b.title)}</b><span class="meta">${esc(b.author)}${b.year ? " · " + b.year : ""}</span>
+    <span class="sug-sub">${gTag(b)}${it.desc ? `<span>${esc(it.desc)}</span>` : p && !fin[b.id] ? `<span>${pct(b)}% heard</span>` : ""}</span>
+    <span class="sug-acts"><button class="btn pri sug-play" data-sp="${esc(b.id)}">${p && !fin[b.id] ? "Resume" : "Play"}</button>${it.k === "sug" ? `<button class="sug-x" data-sx="${esc(b.id)}" aria-label="Not interested in ${esc(b.title)}" title="Not interested">✕</button>` : ""}</span>`;
 }
 const STEP = 104; // px between covers standing on the shelf
+function placeAt(c, x) {
+  const a = Math.abs(x);
+  c.style.transform = `translateX(calc(-50% + ${x * STEP - Math.sign(x) * Math.max(0, a - 1) * 30}px)) scale(${Math.max(0.62, 1 - Math.min(a, 1) * 0.26 - Math.max(0, a - 1) * 0.1)})`;
+  c.style.opacity = a > 2.6 ? 0 : String(a < 0.5 ? 1 : Math.max(0.3, 0.75 - (a - 1) * 0.3));
+  c.style.zIndex = String(10 - Math.round(a * 2));
+  c.style.pointerEvents = a > 2.6 ? "none" : "";
+  c.classList.toggle("front", Math.round(x) === 0 && a < 0.5);
+}
 function sugLayout(dx) {
   const T = $("sugT"); if (!T) return;
+  if (follow) return followLayout();
   const cs = [...T.children], n = cs.length;
   cs.forEach((c, i) => {
     let o = i - sugIdx; if (n > 2) { if (o > n / 2) o -= n; if (o < -n / 2) o += n; }
-    const x = o + (dx || 0) / STEP, a = Math.abs(x);
-    c.style.transform = `translateX(calc(-50% + ${x * STEP - Math.sign(x) * Math.max(0, a - 1) * 30}px)) scale(${Math.max(0.62, 1 - Math.min(a, 1) * 0.26 - Math.max(0, a - 1) * 0.1)})`;
-    c.style.opacity = a > 2.6 ? 0 : String(a < 0.5 ? 1 : Math.max(0.3, 0.75 - (a - 1) * 0.3));
-    c.style.zIndex = String(10 - Math.round(a * 2));
-    c.style.pointerEvents = a > 2.6 ? "none" : "";
+    placeAt(c, o + (dx || 0) / STEP);
     c.classList.toggle("front", o === 0);
   });
   document.querySelectorAll(".sug-dot").forEach((d, i) => d.setAttribute("aria-current", i === sugIdx ? "true" : "false"));
   if (!dx) sugInfo();
+}
+/* ---- Following the shelf ----
+   While the shelf of spines is being moved, the covers show the book in focus on the shelf and its
+   neighbours. Five seconds after the shelf stops, they fade back to the usual covers. */
+let follow = null, followT = 0, quietScroll = 0;
+const FOLLOW_MS = 5000;
+function shelfFocus() {
+  const W = document.querySelector(".shelfwrap"); if (!W) return null;
+  const c = W.getBoundingClientRect(), mid = c.left + c.width / 2;
+  let best = null, bd = 1e9;
+  W.querySelectorAll(".sp").forEach(sp => { const r = sp.getBoundingClientRect(), d = Math.abs(r.left + r.width / 2 - mid); if (d < bd) { bd = d; best = sp; } });
+  return best;
+}
+function followLayout() {
+  const T = $("sugT"); if (!T || !follow) return;
+  const want = new Map();
+  for (let o = -3; o <= 3; o++) { const i = follow.idx + o; if (i >= 0 && i < follow.ids.length && byId.has(follow.ids[i])) want.set(follow.ids[i], o); }
+  [...T.children].forEach(c => { if (!c.dataset.f || !want.has(c.dataset.sb)) c.remove(); });
+  const have = new Map([...T.children].map(c => [c.dataset.sb, c]));
+  for (const [id, o] of want) {
+    let c = have.get(id);
+    if (!c) {
+      const t = document.createElement("div"); t.innerHTML = slideHTML(byId.get(id), follow.ids.indexOf(id)); c = t.firstElementChild; c.dataset.f = "1";
+      c.classList.add("nt"); T.appendChild(c); placeAt(c, o + Math.sign(o || 1) * 0.6); c.style.opacity = 0; void c.offsetWidth; c.classList.remove("nt");
+    }
+    placeAt(c, o);
+  }
+  document.querySelectorAll(".shelf .sp.focus").forEach(x => x.classList.remove("focus"));
+  const sp = document.querySelector(`.shelf .sp[data-b="${CSS.escape(follow.ids[follow.idx])}"]`); if (sp) sp.classList.add("focus");
+  sugInfo();
+}
+function onShelfScroll() {
+  if (Date.now() < quietScroll || !$("sug")) return;
+  const sp = shelfFocus(); if (!sp) return;
+  const ids = [...document.querySelectorAll(".shelf .sp")].map(x => x.dataset.b), idx = ids.indexOf(sp.dataset.b);
+  const S = $("sug"), entering = !follow;
+  follow = { ids, idx, until: Date.now() + FOLLOW_MS };
+  if (entering) { S.classList.add("following"); $("sugT").innerHTML = ""; }
+  followLayout();
+  clearTimeout(followT); followT = setTimeout(followEnd, FOLLOW_MS);
+}
+function followEnd() {
+  clearTimeout(followT);
+  if (!follow) return;
+  const S = $("sug"), T = $("sugT");
+  const back = () => {
+    follow = null; document.querySelectorAll(".shelf .sp.focus").forEach(x => x.classList.remove("focus"));
+    if (!S || !S.isConnected) return;
+    T.innerHTML = normalSlides(); S.classList.remove("following"); sugLast = Date.now(); sugLayout();
+    requestAnimationFrame(() => S.classList.remove("fade"));
+  };
+  if (!S || calm()) return back();
+  S.classList.add("fade"); setTimeout(back, 300);
+}
+// Swiping the covers while following moves the shelf by one book.
+function shelfStep(d) {
+  if (!follow) return;
+  const i = Math.max(0, Math.min(follow.ids.length - 1, follow.idx + d)), sp = document.querySelector(`.shelf .sp[data-b="${CSS.escape(follow.ids[i])}"]`);
+  const W = document.querySelector(".shelfwrap"); if (!sp || !W) return;
+  const r = sp.getBoundingClientRect(), c = W.getBoundingClientRect();
+  W.scrollBy({ left: r.left + r.width / 2 - (c.left + c.width / 2), behavior: calm() ? "auto" : "smooth" });
 }
 function sugGo(i, n) { sugIdx = ((i % n) + n) % n; sugLast = Date.now(); sugLayout(); }
 // Auto-advance: one steady timer, so redraws of the library don't restart the count. It only counts
@@ -717,7 +794,7 @@ function sugGo(i, n) { sugIdx = ((i % n) + n) % n; sugLast = Date.now(); sugLayo
 setInterval(() => {
   const T = $("sugT"), n = T ? T.children.length : 0, r = T && T.getBoundingClientRect();
   const seen = r && r.height && Math.min(r.bottom, innerHeight) - Math.max(r.top, 0) >= r.height / 2;
-  if (!seen || n < 2 || sugHeld || calm() || document.visibilityState !== "visible" || $("dlg").open) { sugLast = Date.now(); return; }
+  if (!seen || n < 2 || sugHeld || follow || calm() || document.visibilityState !== "visible" || $("dlg").open) { sugLast = Date.now(); return; }
   if (Date.now() - sugLast >= 8000) sugGo(sugIdx + 1, n);
 }, 500);
 function sugWire() {
@@ -729,11 +806,12 @@ function sugWire() {
   T.addEventListener("pointermove", e => {
     if (x0 == null) return; const ddx = e.clientX - x0, ddy = e.clientY - y0;
     if (!lock && (Math.abs(ddx) > 8 || Math.abs(ddy) > 8)) lock = Math.abs(ddx) > Math.abs(ddy) ? "x" : "y";
-    if (lock !== "x") return; moved = true; dx = ddx; sugLayout(dx);
+    if (lock !== "x") return; moved = true; dx = ddx; if (!follow) sugLayout(dx);
   });
   const end = () => {
     if (x0 == null) return; T.classList.remove("drag");
-    if (moved && Math.abs(dx) > Math.min(60, T.clientWidth * 0.15)) sugGo(sugIdx + (dx < 0 ? 1 : -1), n); else sugLayout();
+    if (follow) { if (moved && Math.abs(dx) > 40) shelfStep(dx < 0 ? 1 : -1); }
+    else if (moved && Math.abs(dx) > Math.min(60, T.clientWidth * 0.15)) sugGo(sugIdx + (dx < 0 ? 1 : -1), n); else sugLayout();
     x0 = null; setTimeout(() => { sugHeld = false; }, 1200);
   };
   T.addEventListener("pointerup", end); T.addEventListener("pointercancel", end); T.addEventListener("pointerleave", end);
@@ -741,6 +819,7 @@ function sugWire() {
     // A swipe, or a long press held to stop it moving, is not a tap.
     if (moved || Date.now() - t0 > 700) { moved = false; e.stopPropagation(); return; }
     const c = e.target.closest(".sug-c"); if (!c) return; e.stopPropagation();
+    if (follow) { if (!c.classList.contains("front")) return shelfStep(follow.ids.indexOf(c.dataset.sb) - follow.idx); return go(c.dataset.sb); }
     if (!c.classList.contains("front")) return sugGo(+c.dataset.i, n);
     go(c.dataset.sb);
   });
@@ -765,13 +844,17 @@ function spine(b, i) {
     ${b.cover ? `<img class="sp-art v${v}" src="${esc(b.cover)}" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.replaceWith(Object.assign(document.createElement('i'),{className:'sp-band'}))">` : `<i class="sp-band"></i>`}<span class="sp-t">${esc(b.title)}</span></button>`;
 }
 function libraryView() {
+  const oldW = document.querySelector(".shelfwrap"), keepX = oldW ? oldW.scrollLeft : 0;
   const r = shown(), authors = new Set(books.map(b => b.author)), genres = new Set(books.map(b => b.genre));
   $("hd").innerHTML = `${tabs()}<h1>Audiobooks</h1>
     <div class="stats"><div><b>${books.length}</b>books</div><div><b>${authors.size}</b>authors</div><div><b>${genres.size}</b>genres</div>
     <span class="status" id="status">${esc(status)}</span><button class="btn" id="rf" title="Check Drive for new books">Refresh</button></div>
-    ${!view.q && !view.g ? sugHTML(sugItems()) : sugHTML([])}
+    <div class="case">${!view.q && !view.g ? sugHTML(sugItems()) : sugHTML([])}<div class="plank top-board"></div>
     <div class="shelfwrap"><div class="shelf" aria-label="Bookshelf">${r.length ? r.map((b, i) => spine(b, i)).join("") : `<span class="empty-shelf">No books match.</span>`}</div></div>
-    <div class="plank"></div>`;
+    <div class="plank"></div></div>`;
+  const W = document.querySelector(".shelfwrap");
+  if (keepX) { quietScroll = Date.now() + 200; W.scrollLeft = keepX; }
+  W.addEventListener("scroll", onShelfScroll, { passive: true });
   const gc = {}; books.forEach(b => gc[b.genre] = (gc[b.genre] || 0) + 1);
   $("bar").hidden = false;
   $("bar").innerHTML = `<div class="row"><input type="search" id="q" placeholder="Search title, author or genre" aria-label="Search" value="${esc(view.q)}">
@@ -790,6 +873,8 @@ function libraryView() {
   else h += shelves(r).map(({ name, books: bs }) => `<h2>${view.grp === "genre" ? `<i style="width:12px;height:12px;border-radius:50%;background:${gcol(name)};display:inline-block"></i>` : ""}${esc(name)} <small>${bs.length} ${bs.length > 1 ? "books" : "book"}</small></h2><div class="grid">${bs.map(card).join("")}</div>`).join("");
   $("main").innerHTML = h;
   sugWire();
+  if (follow && $("sug")) { const id = follow.ids[follow.idx]; follow.ids = [...document.querySelectorAll(".shelf .sp")].map(x => x.dataset.b); follow.idx = Math.max(0, follow.ids.indexOf(id)); $("sug").classList.add("following"); $("sugT").innerHTML = ""; followLayout(); }
+  else if (follow) follow = null;
 }
 /* ================= Other media folders =================
    Each media type has its own Drive folder. Files are listed with their subfolder ("Bach/Cello Suites"). */
@@ -818,7 +903,7 @@ async function loadMedia(type, force) {
   if (fresh && !force) { mediaBusy[type] = false; return; }
   if (view.tab === type) softRender();
   try { mediaData[type] = { at: Date.now(), root: s.root, items: await walkFolder(s.root) }; }
-  catch (e) { mediaData[type] = Object.assign({}, d, { err: e.code || e.message, at: Date.now() }); } // retried on Refresh or after 10 minutes
+  catch (e) { mediaData[type] = Object.assign({}, d, { err: e.code || e.message, at: Date.now(), root: s.root }); } // retried on Refresh or after 10 minutes
   mediaBusy[type] = false; ls.set("abp.media", mediaData);
   if (type === "music") { buildAlbums(); musicTags(); }
   if (view.tab === type && !view.b) softRender();
