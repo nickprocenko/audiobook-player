@@ -2,6 +2,11 @@
 "use strict";
 /* ================= Settings ================= */
 const CLIENT_ID = "901612740006-v0v8p6717qvtiip7shukt1q0ndf2hs9u.apps.googleusercontent.com";
+// All media folders live in one shared parent, "Media Library". Each type's folder is found there by name;
+// the IDs below are used when it isn't (Audiobooks may still sit outside it).
+const LIB_ROOT = "1sQQp9soYuAwgY_e9ZV51FanWo6f63kuy";
+const LIB_NAMES = { audio: ["audiobooks", "audio books"], music: ["music"], sheet: ["sheet music", "scores"], movies: ["movies", "films"],
+  shows: ["shows", "tv", "tv shows"], comics: ["comics"], ebooks: ["ebooks", "e-books", "books"] };
 // Media types, one Drive folder each. Audiobooks and sheet music work now; the others list what's in their folder.
 const SOURCES = [
   { type: "audio", label: "Audiobooks", root: "1Pi-5xCheXUYGYPjPNuwtAZCc4_AWLlsC" },
@@ -469,13 +474,42 @@ const GROUPS = [["genre", "Genre"], ["year", "Release date"], ["author", "Author
 const SORTS = [["az", "Title A to Z"], ["za", "Title Z to A"], ["recent", "Recently played"], ["added", "Recently added"]];
 if (!GROUPS.some(g => g[0] === view.grp)) view.grp = "author";
 if (!SORTS.some(x => x[0] === view.srt)) view.srt = "az";
-const saveView = () => ls.set("abp.view", { q: view.q, g: view.g, grp: view.grp, srt: view.srt });
+const saveView = () => ls.set("abp.view", { q: view.q, g: view.g, grp: view.grp, srt: view.srt, tab: view.tab });
 let status = "";
 function setStatus(s) { status = s; const el = $("status"); if (el) el.textContent = s; }
 
+// One media type menu instead of a row of tabs: Audiobooks always, other types once their folder has something in it.
+let libHas = ls.get("abp.libHas", {});
 function tabs() {
-  return `<nav class="tabs" aria-label="Media type">${SOURCES.map(s => `<button class="tab" data-tab="${s.type}" ${view.tab === s.type ? 'aria-current="page"' : ""}>${esc(s.label)}</button>`).join("")}</nav>`;
+  const list = SOURCES.filter(s => s.type === "audio" || s.type === view.tab || libHas[s.type]);
+  return `<div class="libsw"><label><span class="vh">Media type</span><select id="mtype">${list.map(s => `<option value="${s.type}" ${view.tab === s.type ? "selected" : ""}>${esc(s.label)}</option>`).join("")}</select></label></div>`;
 }
+document.addEventListener("change", e => {
+  if (e.target.id !== "mtype") return;
+  view.tab = e.target.value; view.b = null; view.page = ""; saveView(); render(); scrollTo(0, 0);
+});
+// Find each type's folder inside Media Library and check which ones have anything in them.
+let libReady = null;
+function probeLibrary() { return libReady = probeLib(); }
+async function probeLib() {
+  try {
+    const kids = (await children(LIB_ROOT)).filter(k => k.mimeType === FOLDER);
+    for (const s of SOURCES) {
+      if (s.type === "audio") continue; // the Audiobooks folder keeps its ID wherever it sits
+      const k = kids.find(k => LIB_NAMES[s.type].includes(norm(k.name)));
+      if (k) s.root = k.id;
+    }
+    ls.set("abp.libRoots", Object.fromEntries(SOURCES.map(s => [s.type, s.root])));
+  } catch (e) {}
+  const has = {};
+  await Promise.all(SOURCES.filter(s => s.type !== "audio").map(async s => {
+    try { has[s.type] = !!(await drive("/files", { q: `'${s.root}' in parents and trashed=false`, pageSize: "1", fields: "files(id)" })).files.length; }
+    catch (e) { has[s.type] = false; }
+  }));
+  libHas = has; ls.set("abp.libHas", has);
+  if (!view.b && !view.page && !$("dlg").open) softRender();
+}
+Object.entries(ls.get("abp.libRoots", {})).forEach(([t, id]) => { const s = SOURCES.find(x => x.type === t); if (s && t !== "audio" && id) s.root = id; });
 function shown() {
   const q = view.q.trim().toLowerCase();
   let r = books.filter(b => (!view.g || b.genre === view.g) && (!q || (b.title + " " + b.author + " " + b.genre).toLowerCase().includes(q)));
@@ -573,9 +607,14 @@ async function walkFolder(root) {
 }
 async function loadMedia(type, force) {
   const s = SOURCES.find(x => x.type === type), d = mediaData[type];
-  if (mediaBusy[type] || !tok || (!force && d && d.at && Date.now() - d.at < 10 * 60e3)) return;
-  mediaBusy[type] = true; if (view.tab === type) softRender();
-  try { mediaData[type] = { at: Date.now(), items: await walkFolder(s.root) }; }
+  if (mediaBusy[type] || !tok) return;
+  mediaBusy[type] = true;
+  // Wait for the Media Library lookup, which may point this type at another folder.
+  if (libReady) await libReady.catch(() => {});
+  const fresh = d && d.at && d.root === s.root && Date.now() - d.at < 10 * 60e3;
+  if (fresh && !force) { mediaBusy[type] = false; return; }
+  if (view.tab === type) softRender();
+  try { mediaData[type] = { at: Date.now(), root: s.root, items: await walkFolder(s.root) }; }
   catch (e) { mediaData[type] = Object.assign({}, d, { err: e.code || e.message, at: Date.now() }); } // retried on Refresh or after 10 minutes
   mediaBusy[type] = false; ls.set("abp.media", mediaData);
   if (type === "music") { buildAlbums(); musicTags(); }
@@ -587,7 +626,7 @@ function mediaHead(s, count, noun) {
 }
 function mediaWire(s) { $("mrf").onclick = () => loadMedia(s.type, true); $("opts").onclick = () => { view.page = "settings"; render(); scrollTo(0, 0); }; }
 function mediaError(s, d) {
-  return d && d.err && !(d.items && d.items.length) ? `<div class="err"><b>Couldn't read the ${esc(s.label)} folder.</b><br>${d.err === 404 ? "This Google account can't see it yet. Ask Nick to share the folder with this account." : "Check your connection and tap Refresh."}</div>` : "";
+  return d && d.err && !(d.items && d.items.length) ? `<div class="err"><b>Couldn't read the ${esc(s.label)} folder.</b><br>${d.err === 404 ? "This Google account can't see it yet. Ask Nick to share the Media Library folder with this account." : "Check your connection and tap Refresh."}</div>` : "";
 }
 function soonView() {
   const s = SOURCES.find(x => x.type === view.tab), d = mediaData[s.type], n = d && d.items ? d.items.length : 0;
@@ -859,7 +898,6 @@ function go(id) {
   render(); scrollTo(0, 0);
 }
 document.addEventListener("click", e => {
-  const t = e.target.closest("[data-tab]"); if (t) { view.tab = t.dataset.tab; view.b = null; view.page = ""; return render(); }
   const ch = e.target.closest(".chip"); if (ch) { view.g = ch.dataset.g; saveView(); return libraryView(); }
   const sp = e.target.closest(".sp");
   if (sp) { const el = document.getElementById("c" + sp.dataset.b); if (el) { el.scrollIntoView({ behavior: matchMedia("(prefers-reduced-motion:reduce)").matches ? "auto" : "smooth", block: "center" }); el.classList.remove("flash"); void el.offsetWidth; el.classList.add("flash"); } return; }
@@ -1227,7 +1265,7 @@ document.addEventListener("visibilitychange", () => { if (document.hidden) saveP
 /* ================= Start-up ================= */
 function signInView(msg) {
   $("bar").hidden = true;
-  $("hd").innerHTML = `${tabs()}<h1>Library</h1><p>Sign in with the Google account the Audiobooks folder is shared with.</p><div style="height:22px"></div>`;
+  $("hd").innerHTML = `${tabs()}<h1>Library</h1><p>Sign in with the Google account the Media Library folder is shared with.</p><div style="height:22px"></div>`;
   $("main").innerHTML = `${msg ? `<div class="err">${esc(msg)}</div>` : ""}<p style="margin-top:18px"><button class="btn pri" id="si">Sign in with Google</button></p>
     <p class="small">The library only asks to <b>read</b> your Drive, so it can't change or delete anything. Google may warn that the app isn't verified. It's a private app: choose Advanced, then continue.</p>`;
   $("si").onclick = () => signIn(user() ? "" : "select_account").then(() => refresh(!scanData)).catch(e => signInView(e.message));
@@ -1241,6 +1279,7 @@ async function refresh(force) {
   await shareTok(); await swReady;
   if (!user()) drive("/about", { fields: "user(emailAddress)" }).then(j => ls.set("abp.user", { email: j.user.emailAddress })).catch(() => {});
   if (scanData) fetchCorrections().then(() => { rebuild(); softRender(); });
+  probeLibrary();
   rebuild(); render(); schedSync(2000);
   const stale = !scanData || scanData.v !== SCAN_V || Date.now() - scanData.at > RESCAN_H * 3600e3;
   if ((force || stale) && !scanning) {
@@ -1256,7 +1295,7 @@ async function refresh(force) {
       setStatus("");
       if (e.code === 401) { tok = null; ls.set("abp.tok", null); scanning = false; return signInView("Your sign-in ran out. Sign in again."); }
       if (!scanData) {
-        $("main").innerHTML = `<div class="err"><b>Couldn't read the Audiobooks folder.</b><br><code>${esc(e.message)}</code><br>${e.code === 404 ? "This Google account doesn't have access to the folder. Ask Nick to share it with this account." : "Check your connection and try again."}</div><p><button class="btn" id="again">Try again</button></p>`;
+        $("main").innerHTML = `<div class="err"><b>Couldn't read the Audiobooks folder.</b><br><code>${esc(e.message)}</code><br>${e.code === 404 ? "This Google account doesn't have access to the folder. Ask Nick to share the Media Library folder with this account." : "Check your connection and try again."}</div><p><button class="btn" id="again">Try again</button></p>`;
         $("again").onclick = () => refresh(true);
       } else setStatus("Couldn't check Drive just now.");
     }

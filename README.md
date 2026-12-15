@@ -1,7 +1,8 @@
 # Library
 
 A personal media library that runs as a web app (add it to the home screen). Each media type has its own
-Google Drive folder: Audiobooks, Music and Sheet Music work now; Movies, Shows, Comics and Ebooks have tabs that list
+Google Drive folder, all inside one shared parent folder, **Media Library** (share that one folder with everyone). The app finds each type's folder there by name (Audiobooks, Music, Sheet Music, Movies, Shows, Comics, Ebooks); Audiobooks also keeps working from its old place. A media type menu at the top switches between types: Audiobooks always, the others once their folder has something in it. The last one used is remembered.
+ Audiobooks, Music and Sheet Music work now; Movies, Shows, Comics and Ebooks have tabs that list
 their folder until playback for them is added.
 
 ## What it does
