@@ -5,6 +5,7 @@ const CLIENT_ID = "901612740006-v0v8p6717qvtiip7shukt1q0ndf2hs9u.apps.googleuser
 // Media types, one Drive folder each. Audiobooks and sheet music work now; the others list what's in their folder.
 const SOURCES = [
   { type: "audio", label: "Audiobooks", root: "1Pi-5xCheXUYGYPjPNuwtAZCc4_AWLlsC" },
+  { type: "music", label: "Music", root: "1c38lUhKO9zzs2th0K1t54VRcLXmHXgsp" },
   { type: "sheet", label: "Sheet music", root: "1vIJFwnsxFJnDtyIpCbasLkXYhDohCp4b" },
   { type: "movies", label: "Movies", root: "1YNAc9VXove4OwZPAuvBNHIWb735XxroR" },
   { type: "shows", label: "Shows", root: "1eUbASEg-Vgmq1orB3CNfDZnJWo4rk2jC" },
@@ -415,7 +416,7 @@ function unitsOf(b) {
   return [{ f: 0, s: 0, e: null, label: "Full book", single: true }];
 }
 function rebuild() {
-  if (!scanData) { books = []; byId = new Map(); return; }
+  if (!scanData) { books = []; byId = new Map(); buildAlbums(); return; }
   // Apply moves: a file can be put in another book or made its own book.
   const ed = effective();
   const raw = scanData.books.map(b => Object.assign({}, b, { files: b.files.slice() }));
@@ -452,6 +453,7 @@ function rebuild() {
     return o;
   });
   byId = new Map(books.map(b => [b.id, b]));
+  buildAlbums();
 }
 function pct(b) {
   const p = pos()[b.id]; if (!p) return 0;
@@ -576,6 +578,7 @@ async function loadMedia(type, force) {
   try { mediaData[type] = { at: Date.now(), items: await walkFolder(s.root) }; }
   catch (e) { mediaData[type] = Object.assign({}, d, { err: e.code || e.message, at: Date.now() }); } // retried on Refresh or after 10 minutes
   mediaBusy[type] = false; ls.set("abp.media", mediaData);
+  if (type === "music") { buildAlbums(); musicTags(); }
   if (view.tab === type && !view.b) softRender();
 }
 function mediaHead(s, count, noun) {
@@ -595,6 +598,97 @@ function soonView() {
     ? `<p>${n} ${n === 1 ? "file is" : "files are"} in your ${esc(s.label)} folder. Playing ${esc(s.label.toLowerCase())} in the app comes in a later update.</p><ul class="files">${d.items.slice(0, 50).map(f => `<li>${esc((f.p ? f.p + "/" : "") + f.n)}</li>`).join("")}</ul>`
     : `<p>Nothing here yet. Put ${esc(s.label.toLowerCase())} in the <b>${esc(s.label)}</b> folder in Google Drive and they'll show up here.</p>`}</div>`;
   mediaWire(s);
+}
+
+/* ================= Music =================
+   Albums come from folders (Artist/Album/01 Song.mp3, disc folders join their album) and tags.
+   They play in the same player as audiobooks, one track after another. */
+let albums = [];
+const isTrack = f => /^audio\//.test(f.mime) || /\.(mp3|m4a|aac|ogg|opus|wav|flac)$/i.test(f.n);
+const trackName = n => stem(n).replace(/^\s*(?:\d{1,2}[-.]\s*)?\d{1,3}\s*[-–._)]*\s*(?=\S)/, "").trim() || stem(n);
+const mtag = f => { const c = tagCache[f.id]; return c && c.m === f.mt ? c.tags || {} : {}; };
+function buildAlbums() {
+  const d = mediaData.music;
+  for (const a of albums) if (byId.get(a.id) === a) byId.delete(a.id);
+  albums = [];
+  if (!d || !d.items) return;
+  const groups = new Map(), imgs = new Map();
+  for (const f of d.items) {
+    // "Artist/Album/CD 2/01 Song.mp3": the disc folder belongs to the album.
+    const parts = f.p ? f.p.split("/") : [];
+    while (parts.length && DISC.test(parts[parts.length - 1])) parts.pop();
+    const k = parts.join("/");
+    if (isTrack(f)) { if (!groups.has(k)) groups.set(k, { parts, files: [] }); groups.get(k).files.push(f); }
+    else if (/\.(jpe?g|png|webp)$/i.test(f.n) || /^image\//.test(f.mime)) { if (!imgs.has(k)) imgs.set(k, []); imgs.get(k).push(f); }
+  }
+  for (const [k, g] of groups) {
+    const t0 = mtag(g.files[0]);
+    const fs = g.files.map(f => ({ f, t: mtag(f) })).sort((x, y) => (parseInt(x.t.disc) || 0) - (parseInt(y.t.disc) || 0) || (parseInt(x.t.track) || 0) - (parseInt(y.t.track) || 0) || coll.compare(x.f.p + "/" + x.f.n, y.f.p + "/" + y.f.n));
+    const title = t0.album || g.parts[g.parts.length - 1] || "Singles";
+    const artist = t0.albumArtist || t0.artist || (g.parts.length > 1 ? g.parts[g.parts.length - 2] : "") || "Unknown artist";
+    const im = (imgs.get(k) || []).sort((a, b) => (/cover|folder|front/i.test(b.n) ? 1 : 0) - (/cover|folder|front/i.test(a.n) ? 1 : 0))[0];
+    const a = { id: "m" + hash("music|" + k), kind: "music", title, author: artist, genre: "Music", year: +((String(t0.year || "").match(/\d{4}/) || [])[0]) || 0,
+      files: fs.map(({ f }) => ({ id: f.id, n: f.n, s: f.s, mt: f.mt, p: f.p, ch: [], c: Date.parse(f.mt) || 0 })),
+      units: fs.map(({ f, t }, i) => ({ f: i, s: 0, e: null, label: t.title || trackName(f.n), no: i + 1 })),
+      cover: im ? `img/${encodeURIComponent(im.id)}?mt=${encodeURIComponent(im.mime || "image/jpeg")}` : "" };
+    a.total = a.files.reduce((x, f) => x + f.s, 0) || 1;
+    albums.push(a);
+  }
+  albums.forEach(a => { if (!byId.has(a.id)) byId.set(a.id, a); });
+}
+// Tags give proper track titles, order and artist; read in the background, a few files at a time, and kept.
+let mtBusy = false;
+async function musicTags() {
+  if (mtBusy || !tok) return; mtBusy = true;
+  const todo = ((mediaData.music || {}).items || []).filter(f => isTrack(f) && !/\.(flac|wav|ogg|opus)$/i.test(f.n)).filter(f => { const c = tagCache[f.id]; return !(c && c.m === f.mt && !(c.err && c.err < 3)); });
+  let n = 0, last = Date.now();
+  const work = async () => { while (todo.length) {
+    const f = todo.shift(); await metaFor({ id: f.id, name: f.n, size: String(f.s), mimeType: f.mime, modifiedTime: f.mt }); n++;
+    if (Date.now() - last > 1500) { last = Date.now(); ls.set("abp.tags", tagCache); buildAlbums(); if (view.tab === "music") softRender(); }
+  } };
+  try { await Promise.all([work(), work(), work(), work(), work(), work()]); } catch (e) {}
+  mtBusy = false;
+  if (n) { ls.set("abp.tags", tagCache); buildAlbums(); if (view.tab === "music") softRender(); }
+}
+function albumCard(a) {
+  return `<button class="card" data-b="${esc(a.id)}" style="--g:hsl(${hue(a.author)} 40% 45%)"><span class="st"></span>${coverImg(a)}<span class="bd">
+    <b>${esc(a.title)}</b><span class="meta">${esc(a.author)}${a.year ? " · " + a.year : ""}</span>
+    <span class="tags"><span class="tag n">${a.units.length} ${a.units.length === 1 ? "track" : "tracks"}</span>${pins[a.id] && dlPct(a) === 100 ? `<span class="tag n">On phone</span>` : ""}</span></span></button>`;
+}
+function musicView() {
+  const s = SOURCES.find(x => x.type === "music"), d = mediaData.music;
+  loadMedia("music");
+  $("hd").innerHTML = mediaHead(s, albums.length, albums.length === 1 ? "album" : "albums");
+  $("bar").hidden = false;
+  $("bar").innerHTML = `<div class="row"><input type="search" id="mq" placeholder="Search albums, artists and songs" aria-label="Search music" value="${esc(view.mq || "")}"></div>`;
+  $("mq").oninput = e => { view.mq = e.target.value; musicList(); };
+  mediaWire(s);
+  musicList();
+}
+function musicList() {
+  const s = SOURCES.find(x => x.type === "music"), d = mediaData.music, q = norm(view.mq || "");
+  const err = mediaError(s, d); if (err) { $("main").innerHTML = err; return; }
+  if (!d || !d.items) { $("main").innerHTML = `<p class="msg">Reading the Music folder…</p>`; return; }
+  if (!albums.length) { $("main").innerHTML = `<div class="soon"><p>No music yet. Put albums in the <b>Music</b> folder in Google Drive, one folder per album (Artist / Album / songs works best). Then tap Refresh.</p></div>`; return; }
+  const r = albums.filter(a => !q || norm(a.title + " " + a.author + " " + a.units.map(u => u.label).join(" ")).includes(q));
+  if (!r.length) { $("main").innerHTML = `<p class="msg">No music matches “${esc(view.mq)}”.</p>`; return; }
+  const m = new Map(); r.forEach(a => { if (!m.has(a.author)) m.set(a.author, []); m.get(a.author).push(a); });
+  $("main").innerHTML = [...m].sort((x, y) => (x[0] === "Unknown artist") - (y[0] === "Unknown artist") || coll.compare(sortTitle(x[0]), sortTitle(y[0])))
+    .map(([k, as]) => `<h2>${esc(k)} <small>${as.length} ${as.length === 1 ? "album" : "albums"}</small></h2><div class="grid">${as.sort((x, y) => (x.year || 9999) - (y.year || 9999) || coll.compare(sortTitle(x.title), sortTitle(y.title))).map(albumCard).join("")}</div>`).join("");
+}
+function albumView(a) {
+  const playing = cur && cur.b === a.id;
+  $("bar").hidden = true;
+  $("hd").innerHTML = `<button class="back" id="bk">← Music</button>
+    <div class="hero" style="--g:hsl(${hue(a.author)} 40% 45%)">${coverImg(a)}<div><h1>${esc(a.title)}</h1><p class="meta">${esc(a.author)}${a.year ? " · " + a.year : ""}</p>
+    <div class="tags"><span class="tag n">${a.units.length} ${a.units.length === 1 ? "track" : "tracks"}</span></div></div></div>`;
+  $("main").innerHTML = `<div class="row" style="margin-bottom:14px"><button class="btn pri" id="pl">${playing ? (au.paused ? "Resume" : "Playing") : "Play"}</button>
+    <button class="btn" id="dl">${pins[a.id] ? (dlPct(a) < 100 ? `Downloading ${dlPct(a)}%` : "Downloaded ✓") : "Download"}</button></div>
+    <ol class="chs">${a.units.map((u, i) => `<li><button data-u="${i}" class="${playing && i === cur.u ? "on" : ""}"><span><small style="display:inline;margin-right:8px">${u.no}</small>${esc(u.label)}</span><span class="z">${Math.max(1, Math.round(a.files[u.f].s / 1048576))} MB</span></button></li>`).join("")}</ol>`;
+  $("bk").onclick = () => go(null);
+  $("pl").onclick = () => { if (playing) { au.play().catch(() => {}); return; } start(a.id, 0); };
+  $("dl").onclick = () => { if (pins[a.id]) delete pins[a.id]; else pins[a.id] = 1; ls.set("abp.pins", pins); albumView(a); schedSync(100);
+    toast(pins[a.id] ? (netOk() ? "Downloading this album." : "Will download when you're on Wi-Fi.") : "Removed from downloads."); };
 }
 
 /* ================= Sheet music ================= */
@@ -730,6 +824,7 @@ addEventListener("resize", () => { if (sv && sv.doc) { clearTimeout(sv.rz); sv.r
 document.addEventListener("fullscreenchange", () => { if (sv && !document.fullscreenElement) { /* still open as a full-window view */ } });
 function bookView() {
   const b = byId.get(view.b); if (!b) { view.b = null; return render(); }
+  if (b.kind === "music") return albumView(b);
   const p = pos()[b.id], playing = cur && cur.b === b.id;
   const cu = playing ? cur.u : p ? unitAt(b, p.f, p.t) : -1;
   $("bar").hidden = true;
@@ -754,6 +849,7 @@ function render() {
   if (view.page === "settings") return settingsView();
   if (view.b) return bookView();
   if (view.tab === "sheet") return sheetView();
+  if (view.tab === "music") return musicView();
   if (view.tab !== "audio") return soonView();
   libraryView();
 }
@@ -994,15 +1090,15 @@ const src = f => `stream/${encodeURIComponent(f.id)}?sz=${f.s}&mt=${encodeURICom
 function unitAt(b, f, t) { let k = 0; b.units.forEach((u, i) => { if (u.f < f || (u.f === f && u.s <= (t || 0) + 0.5)) k = i; }); return k; }
 const unit = () => cur && byId.get(cur.b) && byId.get(cur.b).units[cur.u];
 function labels() {
-  const b = byId.get(cur.b), u = unit();
-  $("nowB").textContent = b.title;
-  $("nowC").textContent = b.units.length > 1 ? `${u.label} of ${b.units.length}` : b.author;
+  const b = byId.get(cur.b), u = unit(), music = b.kind === "music";
+  $("nowB").textContent = music ? u.label : b.title;
+  $("nowC").textContent = music ? `${b.author} · ${b.title}` : b.units.length > 1 ? `${u.label} of ${b.units.length}` : b.author;
   const art = $("nowArt");
   if (b.cover && art.getAttribute("src") !== b.cover) art.outerHTML = `<img id="nowArt" src="${esc(b.cover)}" alt="" referrerpolicy="no-referrer">`;
   else if (!b.cover && art.tagName === "IMG") art.outerHTML = `<span id="nowArt" class="ph"></span>`;
   if ("mediaSession" in navigator) {
     try {
-      navigator.mediaSession.metadata = new MediaMetadata({ title: b.units.length > 1 ? `${b.title}: ${u.label}` : b.title, artist: b.author, album: b.title,
+      navigator.mediaSession.metadata = new MediaMetadata({ title: music ? u.label : b.units.length > 1 ? `${b.title}: ${u.label}` : b.title, artist: b.author, album: b.title,
         artwork: b.cover ? [{ src: new URL(b.cover, location.href).href, sizes: "512x512" }] : [{ src: new URL("icon-512.png", location.href).href, sizes: "512x512", type: "image/png" }] });
     } catch (e) {}
   }
@@ -1015,10 +1111,12 @@ function start(bid, ui, tFile) {
   if (!swOk) { $("nowB").textContent = b.title; $("nowC").textContent = "This browser can't stream from Drive here. Try Chrome, or reload the page once."; return; }
   cur = { b: bid, u: ui };
   if (fin[bid]) { delete fin[bid]; ls.set("abp.fin", fin); }
-  au.playbackRate = +$("spd").value;
+  // Music always plays at normal speed; the speed setting is for books.
+  const rate = () => b.kind === "music" ? 1 : +$("spd").value;
+  au.playbackRate = rate();
   if (au.dataset.file !== f.id) {
     au.dataset.file = f.id; au.src = src(f);
-    const seekTo = () => { au.removeEventListener("loadedmetadata", seekTo); if (t) au.currentTime = t; au.playbackRate = +$("spd").value; };
+    const seekTo = () => { au.removeEventListener("loadedmetadata", seekTo); if (t) au.currentTime = t; au.playbackRate = rate(); };
     au.addEventListener("loadedmetadata", seekTo);
   } else au.currentTime = t;
   au.play().catch(() => {});
@@ -1055,7 +1153,11 @@ au.addEventListener("ended", () => {
   const b = byId.get(cur.b);
   if (sleepEnd) { sleepEnd = false; $("slp").value = "0"; sleepLabel(); if (cur.u + 1 < b.units.length) { const nu = cur.u + 1, f = b.files[b.units[nu].f]; cur.u = nu; au.dataset.file = f.id; au.src = src(f); savePos(true, 0); labels(); } return; }
   if (cur.u + 1 < b.units.length) step(1);
-  else {
+  else if (b.kind === "music") {
+    // End of the album: nothing to remember, and a downloaded album stays downloaded.
+    const P = pos(); delete P[cur.b]; ls.set("abp.pos", P);
+    $("nowC").textContent = "End of album"; cur = null; schedSync(1000);
+  } else {
     // Finished: forget the place and let the book's downloads go.
     const P = pos(); delete P[cur.b]; ls.set("abp.pos", P);
     fin[cur.b] = Date.now(); delete pins[cur.b]; ls.set("abp.fin", fin); ls.set("abp.pins", pins);
@@ -1108,7 +1210,7 @@ $("deck").addEventListener("touchend", e => {
 $("seek").addEventListener("input", () => { dragging = true; const u = unit(); if (u) { const dur = (u.e != null ? u.e : au.duration) - u.s; $("tCur").textContent = fmt($("seek").value / 1000 * dur); } });
 $("seek").addEventListener("change", () => { dragging = false; const u = unit(); if (u) { const dur = (u.e != null ? u.e : au.duration) - u.s; if (dur > 0) au.currentTime = u.s + $("seek").value / 1000 * dur; } });
 $("spd").value = String(ls.get("abp.spd", "1"));
-$("spd").onchange = e => { au.playbackRate = +e.target.value; ls.set("abp.spd", e.target.value); };
+$("spd").onchange = e => { const b = cur && byId.get(cur.b); if (!(b && b.kind === "music")) au.playbackRate = +e.target.value; ls.set("abp.spd", e.target.value); };
 function sleepLabel() { $("sleepL").textContent = sleepEnd ? "Sleep: end of chapter" : sleepAt ? "Sleep in " + fmt((sleepAt - Date.now()) / 1000) : ""; }
 $("slp").onchange = e => { const v = +e.target.value; sleepEnd = v === -1; sleepAt = v > 0 ? Date.now() + v * 60000 : 0; sleepLabel(); };
 // Lock-screen and headphone controls.
