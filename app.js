@@ -495,7 +495,8 @@ function pct(b) {
 /* ================= Views ================= */
 let view = { tab: "audio", b: null, q: "", g: "", grp: "author", srt: "az" };
 Object.assign(view, ls.get("abp.view", {}), { b: null });
-if (view.tab === "downloads") view.tab = "audio"; // Downloads used to be in the media menu
+if (view.tab === "downloads") view.tab = "audio";
+view.g = ""; // the old one-genre filter; hiding is done in the filter panel now // Downloads used to be in the media menu
 // Group by sets the shelves; sort by orders books on each shelf.
 const GROUPS = [["genre", "Genre"], ["year", "Release date"], ["author", "Author"], ["series", "Series"], ["status", "Status"], ["none", "None"]];
 const SORTS = [["az", "Title A to Z"], ["za", "Title Z to A"], ["recent", "Recently played"], ["added", "Recently added"]];
@@ -541,13 +542,12 @@ const ICON = {
   filter: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2.2"/><circle cx="10" cy="17" r="2.2"/></svg>`
 };
 const qOf = () => view.tab === "music" ? view.mq : view.tab === "sheet" ? view.sq : view.q;
-const filtersOn = () => !!view.g || view.grp !== "author" || view.srt !== "az";
 // Refresh, search and filter as icons; search and filter open the bar under the header.
 function tools(rfId, rfTitle, withFilter) {
   const sOn = view.panel === "search" || !!qOf(), fOn = view.panel === "filter";
   return `<span class="tools"><button class="ib ti" id="${rfId}" title="${rfTitle}" aria-label="Refresh">${ICON.refresh}</button>
     <button class="ib ti${sOn ? " on" : ""}" id="srch" title="Search" aria-label="Search" aria-expanded="${sOn}">${ICON.search}</button>
-    ${withFilter ? `<button class="ib ti${fOn ? " on" : ""}${view.g ? " dot" : ""}" id="filt" title="Group, sort and genre" aria-label="Group, sort and genre${view.g ? ", showing " + esc(view.g) : ""}" aria-expanded="${fOn}">${ICON.filter}</button>` : ""}</span>`;
+    ${withFilter ? `<button class="ib ti${fOn ? " on" : ""}${hiddenCount() ? " dot" : ""}" id="filt" title="Group, sort and hide" aria-label="Group, sort and hide${hiddenCount() ? `, ${hiddenCount()} hidden` : ""}" aria-expanded="${fOn}">${ICON.filter}</button>` : ""}</span>`;
 }
 function setQ(v) { if (view.tab === "music") view.mq = v; else if (view.tab === "sheet") view.sq = v; else view.q = v; saveView(); }
 document.addEventListener("click", e => {
@@ -603,7 +603,7 @@ async function probeLib() {
 Object.entries(ls.get("abp.libRoots", {})).forEach(([t, id]) => { const s = SOURCES.find(x => x.type === t); if (s && t !== "audio" && id) s.root = id; });
 function shown() {
   const q = view.q.trim().toLowerCase();
-  let r = books.filter(b => (!view.g || b.genre === view.g) && (!q || (b.title + " " + b.author + " " + b.genre + " " + (b.series || "")).toLowerCase().includes(q)));
+  let r = books.filter(b => !isHidden(b) && (!q || (b.title + " " + b.author + " " + b.genre + " " + (b.series || "")).toLowerCase().includes(q)));
   return r.sort(sorter());
 }
 const sortTitle = t => String(t || "").trim().replace(/^(the|a|an)\s+(?=\S)/i, "");
@@ -616,6 +616,21 @@ function sorter() {
     added: (x, y) => (y.added || 0) - (x.added || 0) || az(x, y)
   }[view.srt] || az;
 }
+// The filter groups: what each book is filed under in each one.
+const FGROUPS = [["genre", "Genre"], ["author", "Author"], ["series", "Series"], ["status", "Status"], ["year", "Decade"]];
+const decadeOf = b => b.year ? `${Math.floor(b.year / 10) * 10}s` : "Unknown date";
+const keyOf = (g, b) => g === "genre" ? b.genre : g === "author" ? b.author : g === "series" ? (b.series || "Not in a series") : g === "status" ? statusOf(b) : g === "year" ? decadeOf(b) : "";
+// Colours follow the Group by: each genre, author, series, status or decade keeps its own colour.
+const STATUS_COL = { "In progress": "#e0703a", "Not started": "#5b6f9a", "Finished": "#3a9a6a" };
+function keyCol(g, k) {
+  if (g === "status") return STATUS_COL[k] || "#6b7280";
+  if (k === "Not in a series" || k === "Unknown date" || k === "Unknown author") return "#6b7280";
+  return g === "genre" ? gcol(k) : `hsl(${hue(g + ":" + k)} 45% 45%)`;
+}
+const colOf = b => view.grp === "none" || !FGROUPS.some(([g]) => g === view.grp) ? gcol(b.genre) : keyCol(view.grp, keyOf(view.grp, b));
+let hide = ls.get("abp.hide", {}); // group → { item: 1 } hidden from the shelf and from search
+const hiddenCount = () => Object.values(hide).reduce((a, o) => a + Object.keys(o || {}).length, 0);
+const isHidden = b => FGROUPS.some(([g]) => hide[g] && hide[g][keyOf(g, b)]);
 function statusOf(b) { const P = pos(); return fin[b.id] ? "Finished" : P[b.id] ? "In progress" : "Not started"; }
 // Shelves for the chosen grouping, in shelf order, each already sorted.
 function shelves(r) {
@@ -648,7 +663,7 @@ function coverImg(b, cls) {
 }
 function card(b) {
   const p = pos()[b.id], pc = pct(b);
-  return `<button class="card" id="c${esc(b.id)}" data-b="${esc(b.id)}" style="--g:${gcol(b.genre)}"><span class="st"></span>${coverImg(b)}<span class="bd">
+  return `<button class="card" id="c${esc(b.id)}" data-b="${esc(b.id)}" style="--g:${colOf(b)}"><span class="st"></span>${coverImg(b)}<span class="bd">
     <b>${esc(b.title)}</b><span class="meta">${esc(b.author)}${b.year ? " · " + b.year : ""}</span>
     <span class="tags"><span class="tag">${esc(b.genre)}</span>${b.series ? `<span class="tag n">${esc(b.series)}${b.num ? " #" + b.num : ""}</span>` : ""}<span class="tag n">${b.units.length > 1 ? b.units.length + " chapters" : "1 track"}</span>${fin[b.id] ? `<span class="tag n">Finished</span>` : p ? `<span class="tag n">${pc}% heard</span>` : ""}${dlPct(b) === 100 ? `<span class="tag n">On phone</span>` : ""}</span>
     ${p ? `<span class="prog"><i style="width:${pc}%"></i></span>` : ""}</span></button>`;
@@ -671,7 +686,7 @@ function sugCands() {
   const month = new Date().getMonth(), mood = MOODS.find(m => m[0].includes(month));
   const out = [];
   for (const b of books) {
-    if (P[b.id] || fin[b.id] || sugNo[b.id] || b.kind === "music") continue;
+    if (P[b.id] || fin[b.id] || sugNo[b.id] || b.kind === "music" || isHidden(b)) continue;
     let best = null;
     const take = (s, why) => { if (!best || s > best.s) best = { s, why }; };
     if (b.series) {
@@ -705,7 +720,7 @@ function sugPicks() {
     S = { d, p: picks }; ls.set("abp.sug", S); sugIdx = 0;
   }
   const P = pos();
-  return S.p.filter(x => byId.has(x.id) && !P[x.id] && !fin[x.id] && !sugNo[x.id]).map(x => ({ b: byId.get(x.id), why: x.why }));
+  return S.p.filter(x => byId.has(x.id) && !P[x.id] && !fin[x.id] && !sugNo[x.id] && !isHidden(byId.get(x.id))).map(x => ({ b: byId.get(x.id), why: x.why }));
 }
 const calm = () => matchMedia("(prefers-reduced-motion:reduce)").matches;
 // What stands on top of the shelf: the book being listened to now ("Continue reading"), a few other
@@ -721,7 +736,7 @@ function sugItems() {
   if (opts.sugg) sugPicks().slice(0, 10 - out.length).forEach(x => out.push({ b: x.b, why: x.why, k: "sug" }));
   return out;
 }
-const slideHTML = (b, i, n) => `<div class="sug-c" data-i="${i}" data-sb="${esc(b.id)}" style="--g:${gcol(b.genre)}" role="group" aria-roledescription="slide" aria-label="${esc(b.title)}${n ? `, ${i + 1} of ${n}` : ""}">
+const slideHTML = (b, i, n) => `<div class="sug-c" data-i="${i}" data-sb="${esc(b.id)}" style="--g:${colOf(b)}" role="group" aria-roledescription="slide" aria-label="${esc(b.title)}${n ? `, ${i + 1} of ${n}` : ""}">
       ${b.cover ? coverImg(b, "sug-cv") : `<span class="sug-cv ph"><b>${esc(b.title)}</b><small>${esc(b.author)}</small></span>`}</div>`;
 const normalSlides = () => sugList.map(({ b }, i) => slideHTML(b, i, sugList.length)).join("");
 function sugHTML(ps) {
@@ -883,8 +898,21 @@ function sugWire() {
 // there's no cover), and the title running up it.
 function spine(b, i) {
   const h = 118 + ((b.title.length * 7 + i * 13) % 58), v = hue(b.id) % 3;
-  return `<button class="sp" data-b="${esc(b.id)}" title="${esc(b.title + " — " + b.author)}" aria-label="${esc(b.title + ", " + b.author)}" style="height:${h}px;--g:${gcol(b.genre)}">
+  return `<button class="sp" data-b="${esc(b.id)}" title="${esc(b.title + " — " + b.author)}" aria-label="${esc(b.title + ", " + b.author)}" style="height:${h}px;--g:${colOf(b)}">
     ${b.cover ? `<img class="sp-art v${v}" src="${esc(b.cover)}" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.replaceWith(Object.assign(document.createElement('i'),{className:'sp-band'}))">` : `<i class="sp-band"></i>`}<span class="sp-t">${esc(b.title)}</span></button>`;
+}
+// Filter panel: one section per group, every item with a switch (on = shown on the shelf and in search).
+function filterPanel() {
+  const sec = FGROUPS.map(([g, label]) => {
+    const m = new Map(); books.forEach(b => { const k = keyOf(g, b); m.set(k, (m.get(k) || 0) + 1); });
+    const ST = ["In progress", "Not started", "Finished"];
+    const ks = [...m.keys()].sort((a, b) => g === "status" ? ST.indexOf(a) - ST.indexOf(b) : g === "year" ? coll.compare(b, a) : g === "author" ? coll.compare(lastName(a), lastName(b)) || coll.compare(a, b) : coll.compare(sortTitle(a), sortTitle(b)));
+    const nh = Object.keys(hide[g] || {}).filter(k => m.has(k)).length;
+    return `<details class="fgrp" data-g="${g}"><summary><b>${label}</b> <small>${ks.length} · ${nh ? `${nh} hidden` : "all shown"}</small></summary>
+      <div class="fall"><button class="lnk" data-hall="${g}" data-v="show">Show all</button><button class="lnk" data-hall="${g}" data-v="hide">Hide all</button></div>
+      <ul class="flist">${ks.map(k => { const on = !(hide[g] && hide[g][k]); return `<li><button class="fsw" role="switch" aria-checked="${on}" data-hg="${g}" data-hk="${esc(k)}"><i class="fdot" style="background:${keyCol(g, k)}"></i><span class="fn">${esc(k)}</span><small>${m.get(k)}</small><span class="sw" aria-hidden="true"></span></button></li>`; }).join("")}</ul></details>`;
+  }).join("");
+  return `<div class="fpan" id="fpan"><p class="small fhelp">Switch items off to hide their books from the shelf and from search.</p>${sec}</div>`;
 }
 function libraryView() {
   const oldW = document.querySelector(".shelfwrap"), keepX = oldW ? oldW.scrollLeft : 0;
@@ -892,7 +920,7 @@ function libraryView() {
   $("hd").innerHTML = `${tabs()}<h1>Audiobooks</h1>
     <div class="stats"><div><b>${books.length}</b>books</div><div><b>${authors.size}</b>authors</div><div><b>${genres.size}</b>genres</div>
     <span class="status" id="status">${esc(status)}</span>${tools("rf", "Check Drive for new books", true)}</div>
-    <div class="case">${!view.q && !view.g ? sugHTML(sugItems()) : sugHTML([])}<div class="plank top-board"></div>
+    <div class="case">${!view.q ? sugHTML(sugItems()) : sugHTML([])}<div class="plank top-board"></div>
     <div class="shelfwrap"><div class="shelf" aria-label="Bookshelf">${r.length ? r.map((b, i) => spine(b, i)).join("") : `<span class="empty-shelf">No books match.</span>`}</div></div>
     <div class="plank"></div></div>`;
   const W = document.querySelector(".shelfwrap");
@@ -904,7 +932,7 @@ function libraryView() {
   $("bar").innerHTML = (showS ? `<div class="row"><input type="search" id="q" placeholder="Search title, author, series or genre" aria-label="Search" value="${esc(view.q)}"></div>` : "")
     + (showF ? `<div class="row${showS ? " gap" : ""}"><label class="lab">Group by <select id="grp">${GROUPS.map(([v, t]) => `<option value="${v}">${t}</option>`).join("")}</select></label>
     <label class="lab">Sort by <select id="srt">${SORTS.map(([v, t]) => `<option value="${v}">${t}</option>`).join("")}</select></label></div>
-    <div class="chips" role="group" aria-label="Filter by genre"><button class="chip" data-g="" aria-pressed="${!view.g}">All <small>${books.length}</small></button>${Object.keys(gc).sort((a, b) => gc[b] - gc[a] || a.localeCompare(b)).map(g => `<button class="chip" data-g="${esc(g)}" aria-pressed="${view.g === g}"><i style="background:${gcol(g)}"></i>${esc(g)} <small>${gc[g]}</small></button>`).join("")}</div>` : "");
+    ${filterPanel()}` : "");
   if (showF) { $("grp").value = view.grp; $("srt").value = view.srt;
     $("grp").onchange = e => { view.grp = e.target.value; saveView(); libraryView(); };
     $("srt").onchange = e => { view.srt = e.target.value; saveView(); libraryView(); }; }
@@ -913,11 +941,12 @@ function libraryView() {
   if (!books.length) { $("main").innerHTML = `<p class="msg">${scanData ? "No audiobooks found in the folder yet." : "Reading the Drive folder…"}</p>`; return; }
   // Books in progress are on top of the shelf ("Continue reading", "Pick up where you left off").
   let h = "";
-  if (view.g && view.panel !== "filter") h += `<p class="small fnote">Showing ${esc(view.g)} only. <button class="lnk" id="clrG">Show all</button></p>`;
-  if (!r.length) h += `<p class="msg">No books match “${esc(view.q)}”${view.g ? " in " + esc(view.g) : ""}.</p>`;
-  else h += shelves(r).map(({ name, books: bs }) => `<h2>${view.grp === "genre" ? `<i style="width:12px;height:12px;border-radius:50%;background:${gcol(name)};display:inline-block"></i>` : ""}${esc(name)} <small>${bs.length} ${bs.length > 1 ? "books" : "book"}</small></h2><div class="grid">${bs.map(card).join("")}</div>`).join("");
+  const nh = books.length - books.filter(b => !isHidden(b)).length;
+  if (nh) h += `<p class="small fnote">${nh} ${nh === 1 ? "book is" : "books are"} hidden by your filters. <button class="lnk" id="clrG">Show all</button></p>`;
+  if (!r.length) h += `<p class="msg">${view.q ? `No books match “${esc(view.q)}”${nh ? " among the books showing" : ""}.` : "Every book is hidden by your filters."}</p>`;
+  else h += shelves(r).map(({ name, books: bs }) => `<h2>${FGROUPS.some(([g]) => g === view.grp) ? `<i class="hdot" style="background:${keyCol(view.grp, keyOf(view.grp, bs[0]))}"></i>` : ""}${esc(name)} <small>${bs.length} ${bs.length > 1 ? "books" : "book"}</small></h2><div class="grid">${bs.map(card).join("")}</div>`).join("");
   $("main").innerHTML = h;
-  if ($("clrG")) $("clrG").onclick = () => { view.g = ""; saveView(); libraryView(); };
+  if ($("clrG")) $("clrG").onclick = () => { hide = {}; ls.set("abp.hide", hide); libraryView(); };
   sugWire();
   if (follow && $("sug")) { const id = follow.ids[follow.idx]; follow.ids = [...document.querySelectorAll(".shelf .sp")].map(x => x.dataset.b); follow.idx = Math.max(0, follow.ids.indexOf(id)); $("sug").classList.add("following"); $("sugT").innerHTML = ""; followLayout(); }
   else if (follow) follow = null;
@@ -1206,7 +1235,7 @@ function bookView() {
   const cu = playing ? cur.u : p ? unitAt(b, p.f, p.t) : -1;
   $("bar").hidden = true;
   $("hd").innerHTML = `<button class="back" id="bk">← Library</button>
-    <div class="hero" style="--g:${gcol(b.genre)}">${coverImg(b)}<div><h1>${esc(b.title)}</h1><p class="meta">${esc(b.author)}${b.year ? " · " + b.year : ""}</p>
+    <div class="hero" style="--g:${colOf(b)}">${coverImg(b)}<div><h1>${esc(b.title)}</h1><p class="meta">${esc(b.author)}${b.year ? " · " + b.year : ""}</p>
     <div class="tags"><span class="tag">${esc(b.genre)}</span>${b.series ? `<span class="tag n">${esc(b.series)}${b.num ? " #" + b.num : ""}</span>` : ""}<span class="tag n">${b.units.length > 1 ? b.units.length + " chapters" : "1 track"}</span>${fin[b.id] ? `<span class="tag n">${esc(finText(b.id))}</span>` : ""}</div></div></div>`;
   $("main").innerHTML = `<div class="row" style="margin-bottom:14px"><button class="btn pri" id="pl">${playing ? (au.paused ? "Resume" : "Playing") : fin[b.id] ? "Listen again" : p ? `Resume ${esc(b.units[cu] ? b.units[cu].label.toLowerCase() : "")} at ${fmt(p.t - (b.units[cu] ? b.units[cu].s : 0))}` : "Play from the start"}</button>
     ${p && !playing ? `<button class="btn" id="rs">Start over</button>` : ""}${p && !fin[b.id] ? `<button class="btn" id="mf">Mark finished</button>` : ""}<button class="btn" id="edit">Edit details</button><button class="btn" id="dl">${pins[b.id] ? (dlPct(b) < 100 ? `Downloading ${dlPct(b)}%` : "Downloaded ✓") : "Download"}</button></div>
@@ -1265,7 +1294,17 @@ function go(id) {
   render(); scrollTo(0, 0);
 }
 document.addEventListener("click", e => {
-  const ch = e.target.closest(".chip"); if (ch) { view.g = ch.dataset.g; saveView(); return libraryView(); }
+  const hs = e.target.closest("[data-hg]");
+  if (hs) {
+    // A switch in the filter panel: shown (on) or hidden (off) on the shelf and in search.
+    const g = hs.dataset.hg, k = hs.dataset.hk; hide[g] = hide[g] || {};
+    if (hide[g][k]) delete hide[g][k]; else hide[g][k] = 1;
+    if (!Object.keys(hide[g]).length) delete hide[g];
+    ls.set("abp.hide", hide); const y = scrollY, open = [...document.querySelectorAll(".fgrp[open]")].map(d => d.dataset.g), sc = ($("fpan") || {}).scrollTop || 0;
+    libraryView(); document.querySelectorAll(".fgrp").forEach(d => { if (open.includes(d.dataset.g)) d.open = true; }); if ($("fpan")) $("fpan").scrollTop = sc; scrollTo(0, y); return;
+  }
+  const ha = e.target.closest("[data-hall]");
+  if (ha) { const g = ha.dataset.hall; if (ha.dataset.v === "show") delete hide[g]; else { hide[g] = {}; books.forEach(b => hide[g][keyOf(g, b)] = 1); } ls.set("abp.hide", hide); const open = [...document.querySelectorAll(".fgrp[open]")].map(d => d.dataset.g); libraryView(); document.querySelectorAll(".fgrp").forEach(d => { if (open.includes(d.dataset.g)) d.open = true; }); return; }
   const sp = e.target.closest(".sp");
   if (sp) return pullOff(sp);
   const sc = e.target.closest(".card[data-s]"); if (sc) return openScore(sc.dataset.s);
