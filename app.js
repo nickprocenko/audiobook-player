@@ -1,0 +1,681 @@
+(function () {
+"use strict";
+/* ================= Settings ================= */
+const CLIENT_ID = "901612740006-v0v8p6717qvtiip7shukt1q0ndf2hs9u.apps.googleusercontent.com";
+// Media types. Only audiobooks have a Drive folder for now; the rest show as "coming later".
+const SOURCES = [
+  { type: "audio", label: "Audiobooks", root: "1Pi-5xCheXUYGYPjPNuwtAZCc4_AWLlsC" },
+  { type: "movies", label: "Movies" }, { type: "shows", label: "Shows" },
+  { type: "comics", label: "Comics" }, { type: "ebooks", label: "Ebooks" }
+];
+const ROOT = SOURCES[0].root;
+const BOOKS_KEY = ""; // optional Google Books API key, for when the free lookup quota runs out
+const AHEAD_MIN = 100; // minutes of audio downloaded ahead while signed in
+const RESCAN_H = 6;
+
+const SCOPE = "https://www.googleapis.com/auth/drive.readonly";
+const API = "https://www.googleapis.com/drive/v3";
+const FOLDER = "application/vnd.google-apps.folder";
+const G = { "Space Opera": "#5b5bd6", "Hard SF": "#1f8fbf", "Military SF": "#6b7a3a", "Cyberpunk": "#d1347a", "Dystopian": "#c0392b",
+  "Post-Apocalyptic": "#8a5a2b", "First Contact": "#159a8c", "Classic SF": "#b8860b", "Literary SF": "#7a4fa0", "Pulp Adventure": "#e0672b",
+  "Comic SF": "#2f9e44", "Science Fiction": "#2b7bb9", "Fantasy": "#3d6fd9", "Thriller": "#555e70", "Mystery": "#6d4c41", "Horror": "#8e2430",
+  "Romance": "#c2577a", "Historical": "#9a7b2f", "Biography": "#4f7f6a", "History": "#7c6a4f", "Humour": "#2f9e44", "Young Adult": "#e08a2b",
+  "Non-fiction": "#5f6b7a", "Fiction": "#6a5acd" };
+// Genres and years from the hand-made Audiobook Library list, used before the online lookup.
+const SEED = [["The Hitchhiker's Guide to the Galaxy","Comic SF",1979],["Ender's Game","Military SF",1985],["Dune","Space Opera",1965],["Foundation","Space Opera",1951],["1984","Dystopian",1949],["Stranger in a Strange Land","Literary SF",1961],["Fahrenheit 451","Dystopian",1953],["2001: A Space Odyssey","Hard SF",1968],["Starship Troopers","Military SF",1959],["I, Robot","Classic SF",1950],["Neuromancer","Cyberpunk",1984],["Do Androids Dream of Electric Sheep?","Cyberpunk",1968],["Ringworld","Hard SF",1970],["Rendezvous with Rama","Hard SF",1973],["Hyperion","Space Opera",1989],["Brave New World","Dystopian",1932],["The Time Machine","Classic SF",1895],["Childhood's End","First Contact",1953],["The Moon Is a Harsh Mistress","Hard SF",1966],["The War of the Worlds","First Contact",1898],["The Forever War","Military SF",1974],["The Martian Chronicles","Classic SF",1950],["Slaughterhouse-Five","Literary SF",1969],["Snow Crash","Cyberpunk",1992],["The Mote in God's Eye","First Contact",1974],["Ilium","Space Opera",2003],["The Invisible Man","Classic SF",1897],["Have Space Suit—Will Travel","Pulp Adventure",1958],["The Puppet Masters","First Contact",1951],["Out of the Silent Planet","Classic SF",1938],["A Princess of Mars","Pulp Adventure",1912],["The Lathe of Heaven","Literary SF",1971],["Use of Weapons","Space Opera",1990],["The Chrysalids","Post-Apocalyptic",1955],["Way Station","First Contact",1963],["Flatland","Classic SF",1884],["Altered Carbon","Cyberpunk",2002],["Old Man's War","Military SF",2005],["The Road","Post-Apocalyptic",2006],["The Postman","Post-Apocalyptic",1985],["VALIS","Literary SF",1981],["The Lost World","Pulp Adventure",1912],["The Many-Colored Land","Space Opera",1981],["Gray Lensman","Space Opera",1951],["The Uplift War","Space Opera",1987],["The Fellowship of the Ring","Fantasy",1954],["A Game of Thrones","Fantasy",1996]];
+
+/* ================= Helpers ================= */
+const $ = id => document.getElementById(id);
+const esc = s => String(s == null ? "" : s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const coll = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
+const ls = {
+  get(k, d) { try { const v = localStorage.getItem(k); return v == null ? d : JSON.parse(v); } catch (e) { return d; } },
+  set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} }
+};
+const fmt = s => { if (!isFinite(s) || s < 0) s = 0; s = Math.floor(s); const h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60), x = String(s % 60).padStart(2, "0"); return h ? `${h}:${String(m).padStart(2, "0")}:${x}` : `${m}:${x}`; };
+const norm = s => String(s || "").normalize("NFKD").replace(/[̀-ͯ]/g, "").toLowerCase().replace(/[’']/g, "").replace(/&/g, " and ").replace(/[^a-z0-9]+/g, " ").trim();
+const STOP = new Set(["the", "a", "an", "of", "and", "unabridged", "audiobook", "edition", "book"]);
+const toks = s => norm(s).split(" ").filter(w => w && !STOP.has(w));
+function sim(a, b) {
+  const A = new Set(toks(a)), B = new Set(toks(b));
+  if (!A.size || !B.size) return 0;
+  let n = 0; A.forEach(w => { if (B.has(w)) n++; });
+  if (n === A.size || n === B.size) return Math.max(0.9, n / Math.max(A.size, B.size));
+  return n / (A.size + B.size - n);
+}
+const lastName = a => { const t = norm(String(a || "").split(/ & | and |,/)[0]).split(" "); return t[t.length - 1] || ""; };
+const hash = s => { let h = 2166136261; for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); } return (h >>> 0).toString(36); };
+const hue = s => { let h = 0; for (const c of String(s)) h = (h * 31 + c.charCodeAt(0)) % 360; return h; };
+const gcol = g => G[g] || `hsl(${hue(g || "x")} 45% 45%)`;
+const isAudio = f => /^audio\//.test(f.mimeType) || /\.(mp3|m4a|m4b|aac|ogg|opus|wav|flac)$/i.test(f.name);
+const isImage = f => /^image\/(jpeg|png|webp|gif)/.test(f.mimeType) || /\.(jpe?g|png|webp)$/i.test(f.name);
+const stem = n => n.replace(/\.[^.]+$/, "");
+const mimeOf = f => {
+  const e = (f.name.match(/\.([^.]+)$/) || [])[1] || "";
+  return { mp3: "audio/mpeg", m4b: "audio/mp4", m4a: "audio/mp4", mp4: "audio/mp4", aac: "audio/aac", ogg: "audio/ogg", opus: "audio/ogg", wav: "audio/wav", flac: "audio/flac" }[e.toLowerCase()]
+    || (/^audio\//.test(f.mimeType) ? f.mimeType : "audio/mpeg");
+};
+const seed = new Map(SEED.map(([t, g, y]) => [norm(t), { genre: g, year: y }]));
+
+/* ================= Sign-in =================
+   Google's browser sign-in lasts an hour. It is renewed quietly when someone taps a button in the
+   last 25 minutes, and the audio downloaded ahead keeps playing through a locked phone in between. */
+let tok = ls.get("abp.tok", null), tc = null, pend = null, lastRenew = 0;
+const user = () => ls.get("abp.user", null);
+const live = (m = 60000) => !!(tok && tok.exp - Date.now() > m);
+async function shareTok() { try { const c = await caches.open("abp-auth"); await c.put("tok", new Response(live(0) ? tok.t : "")); } catch (e) {} }
+function initGis() {
+  if (tc) return true;
+  if (!(window.google && google.accounts && google.accounts.oauth2)) return false;
+  tc = google.accounts.oauth2.initTokenClient({ client_id: CLIENT_ID, scope: SCOPE,
+    callback: r => { const p = pend; pend = null; if (!p) return; if (r.error) return p.rej(new Error(r.error_description || r.error));
+      tok = { t: r.access_token, exp: Date.now() + (+r.expires_in || 3600) * 1000 }; ls.set("abp.tok", tok); shareTok().then(p.res); },
+    error_callback: e => { const p = pend; pend = null; if (p) p.rej(new Error(e.type === "popup_closed" ? "The sign-in window was closed." : (e.message || "Sign-in failed."))); } });
+  return true;
+}
+// Must run straight from a tap: browsers only allow Google's window then.
+function signIn(prompt) {
+  if (!initGis()) return Promise.reject(new Error("Google sign-in hasn't loaded yet. Try again in a moment."));
+  return new Promise((res, rej) => { pend = { res, rej }; const u = user(); tc.requestAccessToken({ prompt, login_hint: u && u.email || undefined }); });
+}
+function quietRenew() {
+  if (!tok || live(25 * 60000) || Date.now() - lastRenew < 60000) return null;
+  lastRenew = Date.now();
+  return signIn("").then(() => { $("renewBox").innerHTML = ""; ahead(); }).catch(() => {});
+}
+document.addEventListener("click", e => { if (e.target.closest("button,.card,.sp") && !e.target.closest("#si")) quietRenew(); }, true);
+
+let swOk = false;
+const swReady = ("serviceWorker" in navigator)
+  ? navigator.serviceWorker.register("sw.js").then(() => navigator.serviceWorker.ready)
+    .then(() => navigator.serviceWorker.controller ? 1 : new Promise(r => { navigator.serviceWorker.addEventListener("controllerchange", r, { once: true }); setTimeout(r, 3000); }))
+    .then(() => { swOk = !!navigator.serviceWorker.controller; }).catch(() => {})
+  : Promise.resolve();
+
+/* ================= Drive ================= */
+async function drive(path, params) {
+  const u = new URL(API + path);
+  Object.entries(params || {}).forEach(([k, v]) => u.searchParams.set(k, v));
+  const r = await fetch(u, { headers: { Authorization: "Bearer " + (tok ? tok.t : "") } });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) { const e = new Error((j.error && j.error.message) || ("HTTP " + r.status)); e.code = r.status; throw e; }
+  return j;
+}
+async function children(id) {
+  let out = [], pt = "";
+  do {
+    const p = { q: `'${id}' in parents and trashed=false`, fields: "nextPageToken,files(id,name,mimeType,size,modifiedTime)", pageSize: "1000" };
+    if (pt) p.pageToken = pt;
+    const j = await drive("/files", p);
+    out = out.concat(j.files || []); pt = j.nextPageToken || "";
+  } while (pt);
+  return out;
+}
+const rangeOf = id => async (a, b) => {
+  const r = await fetch(`${API}/files/${encodeURIComponent(id)}?alt=media`, { headers: { Authorization: "Bearer " + tok.t, Range: `bytes=${a}-${b}` } });
+  if (!r.ok) throw new Error("HTTP " + r.status);
+  return r.arrayBuffer();
+};
+
+/* ================= Scan and auto-sort =================
+   Every audio file under the Audiobooks folder is matched to a book from its tags, its file name and
+   the folders around it; separate books dropped loose in one folder each become their own book. */
+const tagCache = ls.get("abp.tags", {});
+async function metaFor(f) {
+  const c = tagCache[f.id];
+  if (c && c.m === f.modifiedTime) return c;
+  let m = { tags: {}, chapters: [] };
+  try { m = await MediaMeta.readMeta(f, rangeOf(f.id)); } catch (e) {}
+  const out = { m: f.modifiedTime, tags: m.tags, ch: (m.chapters || []).slice(0, 400).map(c => [Math.round(c.t * 10) / 10, c.title || ""]) };
+  tagCache[f.id] = out;
+  return out;
+}
+
+const NUM = /(?:\b(?:cd|disc|disk|part|pt|track|chapter|chap|ch|d|book|vol)\s*[-_.]?\s*)?\d+/gi;
+function nameKey(name) {
+  const base = stem(name), ms = [...base.matchAll(NUM)];
+  if (!ms.length) return { key: norm(base), lead: false, text: base };
+  const last = ms[ms.length - 1], before = base.slice(0, last.index);
+  if (!/[a-z]/i.test(before)) {
+    const rest = base.slice(last.index + last[0].length);
+    if (/^(cd|disc|disk|part|pt|track|chapter|chap|ch)/i.test(last[0].trim()) || !/[a-z]/i.test(rest)) return { key: "", lead: false, text: "" };
+    return { key: norm(rest), lead: true, text: rest };
+  }
+  return { key: norm(before), lead: false, text: before };
+}
+const DISC = /^(cd|disc|disk|part|pt)\s*[-_.]?\s*\d+$/i;
+const FOLDER_PAT = /^\s*\d+\s*-\s*(.+?)\s*-\s*(.+?)\s*-\s*(\d{4})\s*$/;
+function fromText(text, hints) {
+  const segs = String(text).split(/\s+-\s+|\s*_\s*|\s+–\s+/).map(s => s.replace(/[(\[].*?[)\]]/g, "").replace(/[-–\s]+$/, "").trim())
+    .filter(s => s && !/^(book|vol|volume|part|disc|cd|d|pt)?\s*\d+$/i.test(s) && !/^[A-Z0-9]{2,8}$/.test(s));
+  let author = "";
+  const rest = segs.filter(s => { if (!author && hints.some(h => h && (sim(s, h) >= 0.5 || lastName(s) === lastName(h)) && toks(s).length <= 4)) { author = s; return false; } return true; });
+  rest.sort((a, b) => b.length - a.length);
+  return { title: rest[0] || "", author };
+}
+
+async function scan(progress) {
+  // 1. Walk the folder tree.
+  const folders = new Map([[ROOT, { name: "", path: [], parent: null }]]);
+  const files = [];
+  let queue = [ROOT], seen = 0;
+  while (queue.length) {
+    const batch = queue.splice(0, 6);
+    await Promise.all(batch.map(async id => {
+      const kids = await children(id);
+      seen++; progress(`Checking Drive: ${seen} folders`);
+      const me = folders.get(id);
+      for (const k of kids) {
+        if (k.mimeType === FOLDER) { folders.set(k.id, { name: k.name, path: me.path.concat(k.name), parent: id }); queue.push(k.id); }
+        else files.push(Object.assign(k, { parent: id }));
+      }
+    }));
+  }
+  // Disc folders (CD 1, Part 2…) belong to the folder above them.
+  const bookFolder = id => { let f = folders.get(id); while (f && DISC.test(f.name) && f.parent) { id = f.parent; f = folders.get(id); } return id; };
+  const audio = files.filter(isAudio), images = files.filter(isImage);
+  audio.forEach(f => { f.bf = bookFolder(f.parent); });
+  images.forEach(f => { f.bf = bookFolder(f.parent); });
+
+  // 2. Within each folder, group files that look like one book.
+  const byFolder = new Map();
+  audio.forEach(f => { if (!byFolder.has(f.bf)) byFolder.set(f.bf, []); byFolder.get(f.bf).push(f); });
+  const clusters = [];
+  for (const [fid, list] of byFolder) {
+    list.sort((a, b) => coll.compare((folders.get(a.parent).name || "") + "/" + a.name, (folders.get(b.parent).name || "") + "/" + b.name));
+    const keys = list.map(f => nameKey(f.name));
+    const sizes = list.map(f => +f.size || 0).sort((a, b) => a - b);
+    const allLead = keys.every(k => k.lead), medium = sizes[Math.floor(sizes.length / 2)] < 150e6;
+    const m = new Map();
+    list.forEach((f, i) => { const k = allLead && medium ? "" : keys[i].key; if (!m.has(k)) m.set(k, { folder: fid, files: [], text: keys[i].text }); m.get(k).files.push(f); });
+    clusters.push(...m.values());
+  }
+  // 3. Read tags (and chapter marks) from the first and last file of each group; split or merge by album tag.
+  let done = 0;
+  const total = clusters.length;
+  const final = [];
+  for (let i = 0; i < clusters.length; i += 4) {
+    await Promise.all(clusters.slice(i, i + 4).map(async c => {
+      const first = await metaFor(c.files[0]);
+      const last = c.files.length > 1 ? await metaFor(c.files[c.files.length - 1]) : first;
+      c.tags = first.tags;
+      if (c.files.length > 1 && first.tags.album && last.tags.album && norm(first.tags.album) !== norm(last.tags.album)) {
+        const parts = new Map();
+        for (const f of c.files.slice(0, 80)) {
+          const t = (await metaFor(f)).tags;
+          const k = norm(t.album) || "?";
+          if (!parts.has(k)) parts.set(k, { folder: c.folder, files: [], text: c.text, tags: t });
+          parts.get(k).files.push(f);
+        }
+        final.push(...parts.values());
+      } else final.push(c);
+      done++; progress(`Reading tags: ${done} of ${total}`);
+    }));
+  }
+  ls.set("abp.tags", tagCache);
+  // Same album tag in the same folder: one book.
+  const merged = [];
+  for (const c of final) {
+    const twin = c.tags && c.tags.album && merged.find(x => x.folder === c.folder && x.tags && norm(x.tags.album) === norm(c.tags.album));
+    if (twin) twin.files.push(...c.files); else merged.push(c);
+  }
+  // 4. Title and author for each group.
+  const books = new Map();
+  for (const c of merged) {
+    const fo = folders.get(c.folder) || { name: "", path: [] };
+    const alone = merged.filter(x => x.folder === c.folder).length === 1;
+    const t = c.tags || {};
+    const pat = alone && FOLDER_PAT.exec(fo.name);
+    const top = fo.path[0] || "";
+    const hints = [t.albumArtist, t.artist, t.composer, pat && pat[2], top].filter(Boolean);
+    const named = fromText(c.text || stem(c.files[0].name), hints.concat(fo.name));
+    let title = t.album || (c.files.length === 1 && t.title) || (pat && pat[1]) || named.title || (alone && c.folder !== ROOT ? fo.name : "") || stem(c.files[0].name);
+    title = String(title).replace(/\s*\((unabridged|abridged)\)\s*$/i, "").trim();
+    const author = t.albumArtist || t.artist || (pat && pat[2]) || named.author || (top && top !== fo.name ? top : alone && c.folder !== ROOT && fo.path.length === 1 ? fo.name : "") || "";
+    const year = (String(t.year || "").match(/\d{4}/) || [])[0] || (pat && pat[3]) || "";
+    const key = norm(title) + "|" + lastName(author);
+    const imgs = images.filter(im => im.bf === c.folder);
+    const cover = pickCover(imgs, title, c.files, alone);
+    if (books.has(key)) { const b = books.get(key); b.files.push(...c.files.map(slim)); if (!b.cover && cover) b.cover = cover; continue; }
+    books.set(key, { id: "b" + hash(key), key, title, author, hints: [...new Set(hints.concat(fo.name ? [fo.name] : []))].slice(0, 6), year, tagGenre: t.genre || "",
+      folder: c.folder, files: c.files.map(slim), cover });
+  }
+  const list = [...books.values()];
+  list.forEach(b => b.files.sort((x, y) => coll.compare(x.p + "/" + x.n, y.p + "/" + y.n)));
+  function slim(f) { const m = tagCache[f.id] || {}; return { id: f.id, n: f.name, s: +f.size || 0, mt: mimeOf(f), p: (folders.get(f.parent) || {}).name || "", ch: m.ch || [], mp4: MediaMeta.isMp4(f) }; }
+  return { at: Date.now(), books: list };
+}
+function pickCover(imgs, title, files, alone) {
+  if (!imgs.length) return null;
+  const pref = im => /cover|folder|front|embedded/i.test(im.name) ? 1 : 0;
+  let best = null;
+  if (!alone) {
+    const st = files.map(f => stem(f.name));
+    best = imgs.find(im => st.some(s => norm(s) === norm(stem(im.name)))) || imgs.find(im => sim(stem(im.name), title) >= 0.6);
+  } else best = imgs.slice().sort((a, b) => pref(b) - pref(a) || (+b.size || 0) - (+a.size || 0))[0];
+  return best ? { id: best.id, mt: best.mimeType || "image/jpeg" } : null;
+}
+
+/* ================= Online lookup: canonical author and title, genre, cover ================= */
+const LV = 2;
+let look = ls.get("abp.look", {});
+const GENRES = [[/dystop/, "Dystopian"], [/post.?apocalyp/, "Post-Apocalyptic"], [/cyberpunk/, "Cyberpunk"], [/space opera/, "Space Opera"],
+  [/fantasy|magic|wizard|dragons/, "Fantasy"], [/science fiction|sci.?fi/, "Science Fiction"], [/horror/, "Horror"], [/thriller|suspense/, "Thriller"],
+  [/mystery|detective|crime/, "Mystery"], [/romance|love stor/, "Romance"], [/historical fiction/, "Historical"], [/biograph|memoir|autobiograph/, "Biography"],
+  [/humou?r|comic/, "Humour"], [/young adult|juvenile/, "Young Adult"], [/^history|world war/, "History"], [/non.?fiction|self.help|business/, "Non-fiction"]];
+function genreOf(subjects) {
+  const s = (subjects || []).slice(0, 40).map(x => String(x).toLowerCase());
+  for (const [re, g] of GENRES) if (s.some(x => re.test(x))) return g;
+  return s.some(x => /fiction/.test(x)) ? "Fiction" : "";
+}
+const okAuthor = (names, hints) => !hints.length || (names || []).some(n => hints.some(h => lastName(h) && (lastName(n) === lastName(h) || sim(n, h) >= 0.5)));
+async function lookup(b) {
+  const prev = look[b.key];
+  if (prev && prev.v === LV && (!prev.none || Date.now() - prev.at < 7 * 864e5)) return prev;
+  const hints = b.hints.filter(h => toks(h).length && toks(h).length <= 5);
+  let res = null;
+  try {
+    const q = async (withAuthor) => {
+      const u = new URL("https://openlibrary.org/search.json");
+      u.searchParams.set("title", b.title);
+      if (withAuthor && b.author) u.searchParams.set("author", lastName(b.author));
+      u.searchParams.set("limit", "6");
+      u.searchParams.set("fields", "title,author_name,subject,cover_i,first_publish_year,edition_count");
+      const r = await fetch(u); if (!r.ok) return null;
+      const docs = ((await r.json()).docs || []).map(d => ({ d, s: sim(d.title, b.title) + (okAuthor(d.author_name, hints) ? 0.3 : 0) + Math.log10(1 + (d.edition_count || 0)) / 20 }))
+        .filter(x => sim(x.d.title, b.title) >= 0.5 && (okAuthor(x.d.author_name, hints) || (!withAuthor && !hints.length)))
+        .sort((x, y) => y.s - x.s);
+      return docs[0] ? docs[0].d : null;
+    };
+    const d = (b.author && await q(true)) || await q(false);
+    if (d) res = { v: LV, title: d.title, author: (d.author_name || [])[0] || "", year: d.first_publish_year || "", genre: genreOf(d.subject),
+      cover: d.cover_i ? `https://covers.openlibrary.org/b/id/${d.cover_i}-M.jpg?default=false` : "" };
+  } catch (e) {}
+  if (!res || !res.cover || !res.genre) {
+    try {
+      const u = new URL("https://www.googleapis.com/books/v1/volumes");
+      u.searchParams.set("q", `intitle:${(res && res.title) || b.title}` + (b.author ? ` inauthor:${lastName((res && res.author) || b.author)}` : ""));
+      u.searchParams.set("maxResults", "5"); u.searchParams.set("printType", "books");
+      u.searchParams.set("fields", "items(volumeInfo(title,authors,categories,imageLinks/thumbnail,publishedDate))");
+      if (BOOKS_KEY) u.searchParams.set("key", BOOKS_KEY);
+      const r = await fetch(u);
+      if (r.ok) {
+        const v = ((await r.json()).items || []).map(i => i.volumeInfo).find(v => sim(v.title, b.title) >= 0.5 && okAuthor(v.authors, hints));
+        if (v) {
+          res = res || { v: LV, title: v.title, author: (v.authors || [])[0] || "", year: (v.publishedDate || "").slice(0, 4), genre: "", cover: "" };
+          if (!res.cover && v.imageLinks && v.imageLinks.thumbnail) res.cover = v.imageLinks.thumbnail.replace(/^http:/, "https:");
+          if (!res.genre) res.genre = genreOf(v.categories);
+        }
+      }
+    } catch (e) {}
+  }
+  look[b.key] = res || { v: LV, none: true, at: Date.now() };
+  ls.set("abp.look", look);
+  return look[b.key];
+}
+let lookRunning = false;
+async function lookupAll() {
+  if (lookRunning || !scanData) return;
+  lookRunning = true;
+  const todo = scanData.books.filter(b => { const p = look[b.key]; return !p || p.v !== LV || (p.none && Date.now() - p.at > 7 * 864e5); });
+  let n = 0;
+  for (let i = 0; i < todo.length; i += 3) {
+    await Promise.all(todo.slice(i, i + 3).map(lookup));
+    n += 3; setStatus(`Looking up books online: ${Math.min(n, todo.length)} of ${todo.length}`);
+    rebuild(); if (n % 9 === 0 || n >= todo.length) softRender();
+  }
+  lookRunning = false; setStatus(""); rebuild(); softRender();
+}
+
+/* ================= Library: scan + lookup + this phone's corrections ================= */
+let scanData = ls.get("abp.scan", null);
+let ed = ls.get("abp.edit", { b: {}, mv: {} });
+let books = [], byId = new Map();
+const pos = () => ls.get("abp.pos", {});
+function unitsOf(b) {
+  if (b.files.length > 1) return b.files.map((f, i) => ({ f: i, s: 0, e: null, label: `Chapter ${i + 1}` }));
+  const ch = (b.files[0] && b.files[0].ch || []).filter((c, i, a) => i === 0 || c[0] > a[i - 1][0] + 0.5);
+  if (ch.length > 1) return ch.map((c, i) => ({ f: 0, s: i === 0 ? 0 : c[0], e: i + 1 < ch.length ? ch[i + 1][0] : null, label: `Chapter ${i + 1}` }));
+  return [{ f: 0, s: 0, e: null, label: "Full book", single: true }];
+}
+function rebuild() {
+  if (!scanData) { books = []; byId = new Map(); return; }
+  // Apply moves: a file can be put in another book or made its own book.
+  const raw = scanData.books.map(b => Object.assign({}, b, { files: b.files.slice() }));
+  const rid = new Map(raw.map(b => [b.id, b]));
+  const solo = [];
+  for (const b of raw) {
+    b.files = b.files.filter(f => {
+      const to = ed.mv[f.id];
+      if (!to || to === b.id) return true;
+      if (to === "solo") { solo.push(Object.assign({}, b, { id: "s" + hash(f.id), key: "solo|" + f.id, title: stem(f.n), author: (look[b.key] && look[b.key].author) || (ed.b[b.id] || {}).author || b.author, files: [f], cover: null, solo: true })); return false; }
+      if (rid.has(to)) { rid.get(to).files.push(f); return false; }
+      return true;
+    });
+  }
+  const P = pos();
+  books = raw.concat(solo).filter(b => b.files.length).map(b => {
+    b.files.sort((x, y) => coll.compare(x.p + "/" + x.n, y.p + "/" + y.n));
+    const L = (!b.solo && look[b.key] && !look[b.key].none) ? look[b.key] : {};
+    const E = ed.b[b.id] || {};
+    const title = E.title || L.title || b.title;
+    const sd = seed.get(norm(title)) || seed.get(norm(b.title)) || {};
+    const tagG = /^(audio ?book|speech|spoken|other|books?|\(\d+\))$/i.test(b.tagGenre) ? "" : b.tagGenre;
+    const o = { id: b.id, key: b.key, raw: b, files: b.files, title, author: E.author || L.author || b.author || "Unknown author",
+      genre: E.genre || sd.genre || L.genre || tagG || "Unsorted", year: +(sd.year || L.year || b.year) || 0,
+      cover: b.cover ? `img/${encodeURIComponent(b.cover.id)}?mt=${encodeURIComponent(b.cover.mt)}` : (L.cover || ""), edited: !!ed.b[b.id] };
+    o.units = unitsOf(o);
+    o.total = o.files.reduce((a, f) => a + f.s, 0) || 1;
+    // Carry over a place saved by the earlier version of the player (keyed by folder).
+    if (!P[o.id] && P[b.folder] && P[b.folder].i != null && b.files.length > 1) { P[o.id] = { f: P[b.folder].i, t: P[b.folder].t || 0, at: P[b.folder].at || 0 }; ls.set("abp.pos", P); }
+    return o;
+  });
+  byId = new Map(books.map(b => [b.id, b]));
+}
+function pct(b) {
+  const p = pos()[b.id]; if (!p) return 0;
+  const before = b.files.slice(0, p.f).reduce((a, f) => a + f.s, 0), f = b.files[p.f];
+  return Math.min(100, Math.round((before + (f ? f.s * (p.d ? p.t / p.d : 0) : 0)) / b.total * 100));
+}
+
+/* ================= Views ================= */
+let view = { tab: "audio", b: null, q: "", g: "", grp: "author", srt: "title" };
+Object.assign(view, ls.get("abp.view", {}), { b: null });
+const saveView = () => ls.set("abp.view", { q: view.q, g: view.g, grp: view.grp, srt: view.srt });
+let status = "";
+function setStatus(s) { status = s; const el = $("status"); if (el) el.textContent = s; }
+
+function tabs() {
+  return `<nav class="tabs" aria-label="Media type">${SOURCES.map(s => `<button class="tab" data-tab="${s.type}" ${view.tab === s.type ? 'aria-current="page"' : ""}>${esc(s.label)}${s.root ? "" : " <small>soon</small>"}</button>`).join("")}</nav>`;
+}
+function shown() {
+  const q = view.q.trim().toLowerCase();
+  let r = books.filter(b => (!view.g || b.genre === view.g) && (!q || (b.title + " " + b.author + " " + b.genre).toLowerCase().includes(q)));
+  const P = pos();
+  const k = { title: b => b.title.replace(/^(the|a|an) /i, ""), author: b => lastName(b.author) + " " + b.title, recent: b => -(P[b.id] ? P[b.id].at : 0) }[view.srt];
+  return r.sort((x, y) => { const a = k(x), c = k(y); return typeof a === "number" ? a - c || coll.compare(x.title, y.title) : coll.compare(a, c); });
+}
+function coverImg(b, cls) {
+  return b.cover ? `<img class="${cls || "cv"}" src="${esc(b.cover)}" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.replaceWith(Object.assign(document.createElement('span'),{className:this.className}))">` : `<span class="${cls || "cv"}"></span>`;
+}
+function card(b) {
+  const p = pos()[b.id], pc = pct(b);
+  return `<button class="card" id="c${esc(b.id)}" data-b="${esc(b.id)}" style="--g:${gcol(b.genre)}"><span class="st"></span>${coverImg(b)}<span class="bd">
+    <b>${esc(b.title)}</b><span class="meta">${esc(b.author)}${b.year ? " · " + b.year : ""}</span>
+    <span class="tags"><span class="tag">${esc(b.genre)}</span><span class="tag n">${b.units.length > 1 ? b.units.length + " chapters" : "1 track"}</span>${p ? `<span class="tag n">${pc}%</span>` : ""}</span>
+    ${p ? `<span class="prog"><i style="width:${pc}%"></i></span>` : ""}</span></button>`;
+}
+function libraryView() {
+  const r = shown(), authors = new Set(books.map(b => b.author)), genres = new Set(books.map(b => b.genre));
+  $("hd").innerHTML = `${tabs()}<h1>Audiobooks</h1>
+    <div class="stats"><div><b>${books.length}</b>books</div><div><b>${authors.size}</b>authors</div><div><b>${genres.size}</b>genres</div>
+    <span class="status" id="status">${esc(status)}</span><button class="btn" id="rf" title="Check Drive for new books">Refresh</button></div>
+    <div class="shelfwrap"><div class="shelf" aria-label="Bookshelf">${r.length ? r.map((b, i) => `<button class="sp" data-b="${esc(b.id)}" title="${esc(b.title + " — " + b.author)}" style="height:${118 + ((b.title.length * 7 + i * 13) % 58)}px;background:${gcol(b.genre)}">${esc(b.title)}</button>`).join("") : `<span class="empty-shelf">No books match.</span>`}</div></div>
+    <div class="plank"></div>`;
+  const gc = {}; books.forEach(b => gc[b.genre] = (gc[b.genre] || 0) + 1);
+  $("bar").hidden = false;
+  $("bar").innerHTML = `<div class="row"><input type="search" id="q" placeholder="Search title, author or genre" aria-label="Search" value="${esc(view.q)}">
+    <label class="lab">Group <select id="grp"><option value="author">Author</option><option value="genre">Genre</option><option value="none">None</option></select></label>
+    <label class="lab">Sort <select id="srt"><option value="title">Title</option><option value="author">Author</option><option value="recent">Recently played</option></select></label></div>
+    <div class="chips" role="group" aria-label="Filter by genre"><button class="chip" data-g="" aria-pressed="${!view.g}">All <small>${books.length}</small></button>${Object.keys(gc).sort((a, b) => gc[b] - gc[a] || a.localeCompare(b)).map(g => `<button class="chip" data-g="${esc(g)}" aria-pressed="${view.g === g}"><i style="background:${gcol(g)}"></i>${esc(g)} <small>${gc[g]}</small></button>`).join("")}</div>`;
+  $("grp").value = view.grp; $("srt").value = view.srt;
+  $("q").oninput = e => { view.q = e.target.value; saveView(); libraryView(); const q = $("q"); q.focus(); q.setSelectionRange(q.value.length, q.value.length); };
+  $("grp").onchange = e => { view.grp = e.target.value; saveView(); libraryView(); };
+  $("srt").onchange = e => { view.srt = e.target.value; saveView(); libraryView(); };
+  $("rf").onclick = () => refresh(true);
+  if (!books.length) { $("main").innerHTML = `<p class="msg">${scanData ? "No audiobooks found in the folder yet." : "Reading the Drive folder…"}</p>`; return; }
+  const P = pos(), cont = books.filter(b => P[b.id]).sort((a, b) => P[b.id].at - P[a.id].at).slice(0, 4);
+  let h = cont.length && !view.q && !view.g && view.srt !== "recent" ? `<h2>Continue listening</h2><div class="grid">${cont.map(card).join("")}</div>` : "";
+  if (!r.length) h += `<p class="msg">No books match “${esc(view.q)}”${view.g ? " in " + esc(view.g) : ""}.</p>`;
+  else if (view.grp === "none") h += `<h2>All books <small>${r.length}</small></h2><div class="grid">${r.map(card).join("")}</div>`;
+  else {
+    const key = view.grp === "genre" ? b => b.genre : b => b.author;
+    const m = new Map(); r.forEach(b => { const k = key(b); if (!m.has(k)) m.set(k, []); m.get(k).push(b); });
+    let ks = [...m.keys()];
+    ks.sort(view.grp === "genre" ? (a, b) => m.get(b).length - m.get(a).length || a.localeCompare(b) : (a, b) => coll.compare(lastName(a), lastName(b)));
+    h += ks.map(k => `<h2>${view.grp === "genre" ? `<i style="width:12px;height:12px;border-radius:50%;background:${gcol(k)};display:inline-block"></i>` : ""}${esc(k)} <small>${m.get(k).length} ${m.get(k).length > 1 ? "books" : "book"}</small></h2><div class="grid">${m.get(k).map(card).join("")}</div>`).join("");
+  }
+  $("main").innerHTML = h;
+}
+function soonView() {
+  const s = SOURCES.find(x => x.type === view.tab);
+  $("hd").innerHTML = `${tabs()}<h1>${esc(s.label)}</h1><p>Not connected yet.</p><div style="height:22px"></div>`;
+  $("bar").hidden = true;
+  $("main").innerHTML = `<div class="soon"><p>${esc(s.label)} will live here too, from their own Drive folder. For now the library holds audiobooks only.</p></div>`;
+}
+function bookView() {
+  const b = byId.get(view.b); if (!b) { view.b = null; return render(); }
+  const p = pos()[b.id], playing = cur && cur.b === b.id;
+  const cu = playing ? cur.u : p ? unitAt(b, p.f, p.t) : -1;
+  $("bar").hidden = true;
+  $("hd").innerHTML = `<button class="back" id="bk">← Library</button>
+    <div class="hero" style="--g:${gcol(b.genre)}">${coverImg(b)}<div><h1>${esc(b.title)}</h1><p class="meta">${esc(b.author)}${b.year ? " · " + b.year : ""}</p>
+    <div class="tags"><span class="tag">${esc(b.genre)}</span><span class="tag n">${b.units.length > 1 ? b.units.length + " chapters" : "1 track"}</span></div></div></div>`;
+  $("main").innerHTML = `<div class="row" style="margin-bottom:14px"><button class="btn pri" id="pl">${playing ? (au.paused ? "Resume" : "Playing") : p ? `Resume ${esc(b.units[cu] ? b.units[cu].label.toLowerCase() : "")} at ${fmt(p.t - (b.units[cu] ? b.units[cu].s : 0))}` : "Play from the start"}</button>
+    ${p && !playing ? `<button class="btn" id="rs">Start over</button>` : ""}<button class="btn" id="edit">Edit details</button></div>
+    ${b.units[0].single ? `<p class="small">This book is one long track with no chapter marks. Use the 30-second skips to move around.</p>` : ""}
+    <ol class="chs">${b.units.map((u, i) => `<li><button data-u="${i}" class="${i === cu ? "on" : ""}"><span>${esc(u.label)}</span><span class="z">${u.e != null ? fmt(u.e - u.s) : b.files.length > 1 ? Math.round(b.files[u.f].s / 1048576) + " MB" : ""}</span></button></li>`).join("")}</ol>`;
+  $("bk").onclick = () => go(null);
+  $("pl").onclick = () => { if (playing) { au.play().catch(() => {}); return; } p ? start(b.id, unitAt(b, p.f, p.t), p.t) : start(b.id, 0); };
+  if ($("rs")) $("rs").onclick = () => start(b.id, 0);
+  $("edit").onclick = () => editDialog(b);
+}
+// Background updates skip the redraw while someone is typing or editing.
+function softRender() { const a = document.activeElement; if ((a && a.id === "q") || $("dlg").open) return; render(); }
+function render() {
+  if (view.b) return bookView();
+  if (view.tab !== "audio") return soonView();
+  libraryView();
+}
+function go(id) {
+  view.b = id;
+  try { history.replaceState(null, "", id ? "#" + id : location.pathname); } catch (e) {}
+  render(); scrollTo(0, 0);
+}
+document.addEventListener("click", e => {
+  const t = e.target.closest("[data-tab]"); if (t) { view.tab = t.dataset.tab; view.b = null; return render(); }
+  const ch = e.target.closest(".chip"); if (ch) { view.g = ch.dataset.g; saveView(); return libraryView(); }
+  const sp = e.target.closest(".sp");
+  if (sp) { const el = document.getElementById("c" + sp.dataset.b); if (el) { el.scrollIntoView({ behavior: matchMedia("(prefers-reduced-motion:reduce)").matches ? "auto" : "smooth", block: "center" }); el.classList.remove("flash"); void el.offsetWidth; el.classList.add("flash"); } return; }
+  const c = e.target.closest(".card"); if (c) return go(c.dataset.b);
+  const u = e.target.closest(".chs button"); if (u && view.b) return start(view.b, +u.dataset.u);
+});
+
+/* ---- Corrections, kept on this phone ---- */
+function editDialog(b) {
+  const d = $("dlg"), others = books.filter(x => x.id !== b.id).sort((x, y) => coll.compare(x.title, y.title));
+  const genres = [...new Set(books.map(x => x.genre).concat(Object.keys(G)))].sort();
+  d.innerHTML = `<form class="dlg" method="dialog" id="ef"><h3>Edit details</h3>
+    <label>Title<input type="text" id="eT" value="${esc(b.title)}"></label>
+    <label>Author<input type="text" id="eA" value="${esc(b.author)}"></label>
+    <label>Genre<input type="text" id="eG" value="${esc(b.genre)}" list="gl"><datalist id="gl">${genres.map(g => `<option value="${esc(g)}">`).join("")}</datalist></label>
+    <h3 style="font-size:17px;margin-top:6px">Files in this book</h3>
+    <ul class="files">${b.files.map(f => `<li><span>${esc(f.n)}</span><select data-f="${esc(f.id)}" aria-label="Book for ${esc(f.n)}"><option value="">Keep in this book</option><option value="solo">Make it its own book</option>${others.map(o => `<option value="${esc(o.id)}">Move to: ${esc(o.title)} (${esc(o.author)})</option>`).join("")}</select></li>`).join("")}</ul>
+    <p class="small">Changes are saved on this phone only. Drive stays untouched.</p>
+    <div class="row"><button class="btn pri" value="save">Save</button><button class="btn" value="cancel" formnovalidate>Cancel</button>${b.edited || b.files.some(f => ed.mv[f.id]) || b.raw.solo ? `<button class="btn" value="reset" type="submit">Reset to automatic</button>` : ""}</div></form>`;
+  $("ef").onsubmit = e => {
+    const v = e.submitter && e.submitter.value;
+    if (v === "save") {
+      const o = { title: $("eT").value.trim(), author: $("eA").value.trim(), genre: $("eG").value.trim() };
+      const changed = o.title !== b.title || o.author !== b.author || o.genre !== b.genre;
+      if (changed) ed.b[b.id] = Object.assign({}, ed.b[b.id], o);
+      d.querySelectorAll("select[data-f]").forEach(s => { if (s.value) ed.mv[s.dataset.f] = s.value; });
+    } else if (v === "reset") {
+      delete ed.b[b.id];
+      b.files.forEach(f => delete ed.mv[f.id]);
+    } else return;
+    ls.set("abp.edit", ed); rebuild();
+    if (!byId.has(b.id)) view.b = null;
+    render();
+  };
+  d.showModal();
+}
+
+/* ================= Player ================= */
+const au = $("au");
+let cur = null, sleepAt = 0, sleepEnd = false, dragging = false;
+const src = f => `stream/${encodeURIComponent(f.id)}?sz=${f.s}&mt=${encodeURIComponent(f.mt)}`;
+function unitAt(b, f, t) { let k = 0; b.units.forEach((u, i) => { if (u.f < f || (u.f === f && u.s <= (t || 0) + 0.5)) k = i; }); return k; }
+const unit = () => cur && byId.get(cur.b) && byId.get(cur.b).units[cur.u];
+function labels() {
+  const b = byId.get(cur.b), u = unit();
+  $("nowB").textContent = b.title;
+  $("nowC").textContent = b.units.length > 1 ? `${u.label} of ${b.units.length}` : b.author;
+  const art = $("nowArt");
+  if (b.cover && art.getAttribute("src") !== b.cover) art.outerHTML = `<img id="nowArt" src="${esc(b.cover)}" alt="" referrerpolicy="no-referrer">`;
+  else if (!b.cover && art.tagName === "IMG") art.outerHTML = `<span id="nowArt" class="ph"></span>`;
+  if ("mediaSession" in navigator) {
+    try {
+      navigator.mediaSession.metadata = new MediaMetadata({ title: b.units.length > 1 ? `${b.title}: ${u.label}` : b.title, artist: b.author, album: b.title,
+        artwork: b.cover ? [{ src: new URL(b.cover, location.href).href, sizes: "512x512" }] : [{ src: new URL("icon-512.png", location.href).href, sizes: "512x512", type: "image/png" }] });
+    } catch (e) {}
+  }
+  if (view.b === cur.b) bookView();
+}
+function start(bid, ui, tFile) {
+  const b = byId.get(bid); if (!b || !b.units[ui]) return;
+  const u = b.units[ui], f = b.files[u.f], t = tFile != null ? tFile : u.s;
+  $("deck").hidden = false; $("renewBox").innerHTML = "";
+  if (!swOk) { $("nowB").textContent = b.title; $("nowC").textContent = "This browser can't stream from Drive here. Try Chrome, or reload the page once."; return; }
+  cur = { b: bid, u: ui };
+  au.playbackRate = +$("spd").value;
+  if (au.dataset.file !== f.id) {
+    au.dataset.file = f.id; au.src = src(f);
+    const seekTo = () => { au.removeEventListener("loadedmetadata", seekTo); if (t) au.currentTime = t; au.playbackRate = +$("spd").value; };
+    au.addEventListener("loadedmetadata", seekTo);
+  } else au.currentTime = t;
+  au.play().catch(() => {});
+  labels(); savePos(true, t);
+}
+function step(d) { if (!cur) return; const b = byId.get(cur.b), n = cur.u + d; if (n >= 0 && n < b.units.length) start(cur.b, n); }
+function savePos(force, t) {
+  if (!cur) return;
+  const b = byId.get(cur.b), u = unit(); if (!b || !u) return;
+  const P = pos();
+  P[cur.b] = { f: u.f, t: t != null ? t : au.currentTime || 0, d: au.duration || 0, at: Date.now() };
+  ls.set("abp.pos", P);
+}
+// Download the next stretch of audio while signed in, so a locked phone keeps playing past the hour.
+let aheadAt = 0;
+function ahead() {
+  if (!cur || !live(120000) || !navigator.serviceWorker || !navigator.serviceWorker.controller) return;
+  aheadAt = Date.now();
+  const b = byId.get(cur.b), u = unit(), f0 = b.files[u.f];
+  const bps = au.duration ? f0.s / au.duration : 16000;
+  let left = AHEAD_MIN * 60 * bps, list = [];
+  let from = Math.max(0, Math.floor((au.currentTime || 0) * bps));
+  for (let i = u.f; i < b.files.length && left > 0; i++) {
+    const f = b.files[i], to = Math.min(f.s - 1, from + left);
+    list.push({ id: f.id, size: f.s, from, to });
+    left -= to - from + 1; from = 0;
+  }
+  navigator.serviceWorker.controller.postMessage({ ahead: list, keep: b.files.map(f => f.id) });
+}
+au.addEventListener("timeupdate", () => {
+  const u = unit(); if (!u) return;
+  if (u.e != null && au.currentTime >= u.e - 0.05) {
+    const b = byId.get(cur.b);
+    if (sleepEnd) { au.pause(); sleepEnd = false; $("slp").value = "0"; sleepLabel(); }
+    if (cur.u + 1 < b.units.length && b.units[cur.u + 1].f === u.f) { cur.u++; labels(); }
+  }
+  const uu = unit(), dur = (uu.e != null ? uu.e : au.duration) - uu.s, rel = au.currentTime - uu.s;
+  if (!dragging && dur > 0) $("seek").value = Math.round(rel / dur * 1000);
+  $("tCur").textContent = fmt(rel); $("tDur").textContent = fmt(dur);
+  if (Date.now() - (au._saved || 0) > 5000) { au._saved = Date.now(); savePos(); }
+  if (Date.now() - aheadAt > 5 * 60000) ahead();
+  if (sleepAt && Date.now() >= sleepAt) { au.pause(); sleepAt = 0; $("slp").value = "0"; }
+  sleepLabel();
+  if ("mediaSession" in navigator && navigator.mediaSession.setPositionState && dur > 0 && isFinite(dur)) {
+    try { navigator.mediaSession.setPositionState({ duration: dur, position: Math.min(dur, Math.max(0, rel)), playbackRate: au.playbackRate }); } catch (e) {}
+  }
+});
+au.addEventListener("ended", () => {
+  if (!cur) return;
+  const b = byId.get(cur.b);
+  if (sleepEnd) { sleepEnd = false; $("slp").value = "0"; sleepLabel(); if (cur.u + 1 < b.units.length) { const nu = cur.u + 1, f = b.files[b.units[nu].f]; cur.u = nu; au.dataset.file = f.id; au.src = src(f); savePos(true, 0); labels(); } return; }
+  if (cur.u + 1 < b.units.length) step(1);
+  else { const P = pos(); delete P[cur.b]; ls.set("abp.pos", P); $("nowC").textContent = "Finished"; }
+});
+const ppIcon = () => {
+  $("ppI").innerHTML = au.paused ? '<path d="M8 5v14l11-7z"/>' : '<path d="M6 5h4v14H6zm8 0h4v14h-4z"/>';
+  $("pp").setAttribute("aria-label", au.paused ? "Play" : "Pause");
+  if ("mediaSession" in navigator) navigator.mediaSession.playbackState = au.paused ? "paused" : "playing";
+  if (view.b && cur && view.b === cur.b && $("pl")) $("pl").textContent = au.paused ? "Resume" : "Playing";
+};
+au.addEventListener("play", ppIcon);
+au.addEventListener("playing", () => { if (Date.now() - aheadAt > 30000) ahead(); });
+au.addEventListener("pause", () => { ppIcon(); savePos(); });
+au.addEventListener("error", () => {
+  if (!cur || !au.getAttribute("src")) return;
+  const at = { b: cur.b, u: cur.u, t: au.currentTime || (pos()[cur.b] || {}).t || 0 };
+  $("renewBox").innerHTML = `<button class="renew" id="renew">Sign-in needs renewing. Tap to keep listening</button>`;
+  $("renew").onclick = () => signIn("").then(() => { au.dataset.file = ""; start(at.b, at.u, at.t); }).catch(e => { $("renewBox").textContent = e.message; });
+});
+const playPause = () => { if (!cur) return; au.paused ? au.play().catch(() => {}) : au.pause(); };
+const skip = s => { const u = unit(); if (!u) return; const end = u.e != null ? u.e : (au.duration || 1e9); au.currentTime = Math.max(0, Math.min(end - 0.2, au.currentTime + s)); };
+$("pp").onclick = playPause;
+$("rew").onclick = () => skip(-30);
+$("fwd").onclick = () => skip(30);
+$("prev").onclick = () => { const u = unit(); if (!u) return; au.currentTime - u.s > 5 ? (au.currentTime = u.s) : step(-1); };
+$("next").onclick = () => step(1);
+$("nowT").onclick = () => cur && go(cur.b);
+$("seek").addEventListener("input", () => { dragging = true; const u = unit(); if (u) { const dur = (u.e != null ? u.e : au.duration) - u.s; $("tCur").textContent = fmt($("seek").value / 1000 * dur); } });
+$("seek").addEventListener("change", () => { dragging = false; const u = unit(); if (u) { const dur = (u.e != null ? u.e : au.duration) - u.s; if (dur > 0) au.currentTime = u.s + $("seek").value / 1000 * dur; } });
+$("spd").value = String(ls.get("abp.spd", "1"));
+$("spd").onchange = e => { au.playbackRate = +e.target.value; ls.set("abp.spd", e.target.value); };
+function sleepLabel() { $("sleepL").textContent = sleepEnd ? "Sleep: end of chapter" : sleepAt ? "Sleep in " + fmt((sleepAt - Date.now()) / 1000) : ""; }
+$("slp").onchange = e => { const v = +e.target.value; sleepEnd = v === -1; sleepAt = v > 0 ? Date.now() + v * 60000 : 0; sleepLabel(); };
+// Lock-screen and headphone controls.
+if ("mediaSession" in navigator) {
+  const m = navigator.mediaSession;
+  [["play", () => au.play().catch(() => {})], ["pause", () => au.pause()], ["stop", () => au.pause()],
+   ["seekbackward", () => skip(-30)], ["seekforward", () => skip(30)], ["previoustrack", () => $("prev").click()], ["nexttrack", () => step(1)],
+   ["seekto", d => { const u = unit(); if (u && d.seekTime != null) au.currentTime = u.s + d.seekTime; }]]
+    .forEach(([a, f]) => { try { m.setActionHandler(a, f); } catch (e) {} });
+}
+addEventListener("pagehide", () => savePos());
+document.addEventListener("visibilitychange", () => { if (document.hidden) savePos(); });
+
+/* ================= Start-up ================= */
+function signInView(msg) {
+  $("bar").hidden = true;
+  $("hd").innerHTML = `${tabs()}<h1>Library</h1><p>Sign in with the Google account the Audiobooks folder is shared with.</p><div style="height:22px"></div>`;
+  $("main").innerHTML = `${msg ? `<div class="err">${esc(msg)}</div>` : ""}<p style="margin-top:18px"><button class="btn pri" id="si">Sign in with Google</button></p>
+    <p class="small">The library only asks to <b>read</b> your Drive, so it can't change or delete anything. Google may warn that the app isn't verified. It's a private app: choose Advanced, then continue.</p>`;
+  $("si").onclick = () => signIn(user() ? "" : "select_account").then(() => refresh(!scanData)).catch(e => signInView(e.message));
+}
+let scanning = false;
+async function refresh(force) {
+  if (!live()) {
+    if (!scanData) return signInView("");
+    rebuild(); render(); return;
+  }
+  await shareTok(); await swReady;
+  if (!user()) drive("/about", { fields: "user(emailAddress)" }).then(j => ls.set("abp.user", { email: j.user.emailAddress })).catch(() => {});
+  rebuild(); render();
+  const stale = !scanData || Date.now() - scanData.at > RESCAN_H * 3600e3;
+  if ((force || stale) && !scanning) {
+    scanning = true;
+    try {
+      scanData = await scan(setStatus);
+      ls.set("abp.scan", scanData); setStatus(""); rebuild(); softRender();
+    } catch (e) {
+      setStatus("");
+      if (e.code === 401) { tok = null; ls.set("abp.tok", null); scanning = false; return signInView("Your sign-in ran out. Sign in again."); }
+      if (!scanData) {
+        $("main").innerHTML = `<div class="err"><b>Couldn't read the Audiobooks folder.</b><br><code>${esc(e.message)}</code><br>${e.code === 404 ? "This Google account doesn't have access to the folder. Ask Nick to share it with this account." : "Check your connection and try again."}</div><p><button class="btn" id="again">Try again</button></p>`;
+        $("again").onclick = () => refresh(true);
+      } else setStatus("Couldn't check Drive just now.");
+    }
+    scanning = false;
+  }
+  lookupAll();
+}
+try { localStorage.removeItem("abp.lib"); } catch (e) {}
+const h = location.hash.slice(1);
+rebuild();
+if (h && byId.has(h)) view.b = h;
+if (scanData || live()) refresh(false); else signInView("");
+// Test hook: lets the automated tests reach internals. Harmless in normal use.
+window.__lib = { get books() { return books; }, get cur() { return cur; }, scan: () => scanData, unitsOf };
+})();
