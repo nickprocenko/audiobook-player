@@ -558,7 +558,7 @@ document.addEventListener("click", e => {
   } else view.panel = view.panel === "filter" ? "" : "filter";
   render();
   // The bar sits under the bookshelf: bring it into view when it opens.
-  const bar = $("bar"), inp = document.querySelector("#bar input[type=search]");
+  const bar = $("bar"), inp = document.querySelector("#slot input[type=search], #bar input[type=search]");
   if (inp && view.panel === "search") inp.focus({ preventScroll: true });
   const off = () => { const r = bar.getBoundingClientRect(); return r.bottom > innerHeight ? r.bottom - innerHeight + 8 : r.top < 0 ? r.top : 0; };
   if (view.panel && !bar.hidden) requestAnimationFrame(() => {
@@ -568,7 +568,7 @@ document.addEventListener("click", e => {
   });
 });
 document.addEventListener("keydown", e => {
-  if (e.key === "Escape" && e.target.matches && e.target.matches("#bar input[type=search]")) { view.panel = ""; setQ(""); render(); }
+  if (e.key === "Escape" && e.target.matches && e.target.matches("#slot input[type=search], #bar input[type=search]")) { view.panel = ""; setQ(""); render(); }
 });
 function openDownloads() { view.page = "downloads"; view.b = null; render(); scrollTo(0, 0); }
 document.addEventListener("click", e => {
@@ -625,7 +625,9 @@ const STATUS_COL = { "In progress": "#e0703a", "Not started": "#5b6f9a", "Finish
 function keyCol(g, k) {
   if (g === "status") return STATUS_COL[k] || "#6b7280";
   if (k === "Not in a series" || k === "Unknown date" || k === "Unknown author") return "#6b7280";
-  return g === "genre" ? gcol(k) : `hsl(${hue(g + ":" + k)} 45% 45%)`;
+  // A full hash, so names that differ by one letter ("Author 1", "Author 2") still get clearly different colours.
+  const h = parseInt(hash(g + ":" + k), 36);
+  return g === "genre" ? gcol(k) : `hsl(${h % 360} ${42 + (h >>> 9) % 16}% ${38 + (h >>> 13) % 14}%)`;
 }
 const colOf = b => view.grp === "none" || !FGROUPS.some(([g]) => g === view.grp) ? gcol(b.genre) : keyCol(view.grp, keyOf(view.grp, b));
 let hide = ls.get("abp.hide", {}); // group → { item: 1 } hidden from the shelf and from search
@@ -661,12 +663,13 @@ function shelves(r) {
 function coverImg(b, cls) {
   return b.cover ? `<img class="${cls || "cv"}" src="${esc(b.cover)}" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.replaceWith(Object.assign(document.createElement('span'),{className:this.className}))">` : `<span class="${cls || "cv"}"></span>`;
 }
+// The book list under the shelf: one small text row per book (no cover art).
 function card(b) {
-  const p = pos()[b.id], pc = pct(b);
-  return `<button class="card" id="c${esc(b.id)}" data-b="${esc(b.id)}" style="--g:${colOf(b)}"><span class="st"></span>${coverImg(b)}<span class="bd">
-    <b>${esc(b.title)}</b><span class="meta">${esc(b.author)}${b.year ? " · " + b.year : ""}</span>
-    <span class="tags"><span class="tag">${esc(b.genre)}</span>${b.series ? `<span class="tag n">${esc(b.series)}${b.num ? " #" + b.num : ""}</span>` : ""}<span class="tag n">${b.units.length > 1 ? b.units.length + " chapters" : "1 track"}</span>${fin[b.id] ? `<span class="tag n">Finished</span>` : p ? `<span class="tag n">${pc}% heard</span>` : ""}${dlPct(b) === 100 ? `<span class="tag n">On phone</span>` : ""}</span>
-    ${p ? `<span class="prog"><i style="width:${pc}%"></i></span>` : ""}</span></button>`;
+  const p = pos()[b.id], pc = pct(b), done = !!fin[b.id];
+  const right = done ? "Finished" : p ? `${pc}%` : dlPct(b) === 100 ? "On phone" : "";
+  return `<button class="card rowc" id="c${esc(b.id)}" data-b="${esc(b.id)}" style="--g:${colOf(b)}"><span class="st"></span><span class="bd">
+    <b>${esc(b.title)}</b><span class="meta">${esc(b.author)}${b.series ? ` · ${esc(b.series)}${b.num ? " #" + b.num : ""}` : ""}</span>
+    ${p && !done ? `<span class="prog"><i style="width:${pc}%"></i></span>` : ""}</span><span class="rt${done ? " done" : ""}">${right}</span></button>`;
 }
 /* ================= Suggestions =================
    Up to 10 books a day from the library that haven't been started, picked by simple rules from
@@ -762,7 +765,7 @@ function sugInfo() {
   const b = it.b, p = pos()[b.id];
   el.innerHTML = `<span class="sug-why">${esc(it.why)}</span><b>${esc(b.title)}</b><span class="meta">${esc(b.author)}${b.year ? " · " + b.year : ""}</span>
     <span class="sug-sub">${gTag(b)}${it.desc ? `<span>${esc(it.desc)}</span>` : p && !fin[b.id] ? `<span>${pct(b)}% heard</span>` : ""}</span>
-    <span class="sug-acts"><button class="btn pri sug-play" data-sp="${esc(b.id)}">${p && !fin[b.id] ? "Resume" : "Play"}</button>${it.k === "sug" ? `<button class="sug-x" data-sx="${esc(b.id)}" aria-label="Not interested in ${esc(b.title)}" title="Not interested">✕</button>` : ""}</span>`;
+    <span class="sug-acts"><button class="btn pri sug-play" data-sp="${esc(b.id)}">${p && !fin[b.id] ? "Resume" : "Play"}</button>${follow ? `<button class="sug-back" id="sugBack">See suggestions</button>` : ""}${it.k === "sug" ? `<button class="sug-x" data-sx="${esc(b.id)}" aria-label="Not interested in ${esc(b.title)}" title="Not interested">✕</button>` : ""}</span>`;
 }
 const STEP = 104; // px between covers standing on the shelf
 function placeAt(c, x) {
@@ -882,6 +885,7 @@ function sugWire() {
     go(c.dataset.sb);
   });
   $("sugIn").addEventListener("click", e => {
+    if (e.target.closest("#sugBack")) { e.stopPropagation(); return followEnd(); }
     const x = e.target.closest("[data-sx]"), pl = e.target.closest("[data-sp]"); if (!x && !pl) return; e.stopPropagation();
     if (x) {
       const id = x.dataset.sx; sugNo[id] = Date.now(); ls.set("abp.sugNo", sugNo); libraryView();
@@ -914,12 +918,22 @@ function filterPanel() {
   }).join("");
   return `<div class="fpan" id="fpan"><p class="small fhelp">Switch items off to hide their books from the shelf and from search.</p>${sec}</div>`;
 }
+// Search and filter open in a slot at the top, above the covers.
+function libSlot() {
+  const showS = view.panel === "search" || !!view.q, showF = view.panel === "filter";
+  if (!showS && !showF) return "";
+  return `<div class="slot" id="slot">${showS ? `<div class="row"><input type="search" id="q" placeholder="Search title, author, series or genre" aria-label="Search" value="${esc(view.q)}"></div>` : ""}
+    ${showF ? `<div class="row${showS ? " gap" : ""}"><label class="lab">Group by <select id="grp">${GROUPS.map(([v, t]) => `<option value="${v}">${t}</option>`).join("")}</select></label>
+    <label class="lab">Sort by <select id="srt">${SORTS.map(([v, t]) => `<option value="${v}">${t}</option>`).join("")}</select></label></div>
+    ${filterPanel()}` : ""}</div>`;
+}
 function libraryView() {
   const oldW = document.querySelector(".shelfwrap"), keepX = oldW ? oldW.scrollLeft : 0;
   const r = shown(), authors = new Set(books.map(b => b.author)), genres = new Set(books.map(b => b.genre));
   $("hd").innerHTML = `${tabs()}<h1>Audiobooks</h1>
     <div class="stats"><div><b>${books.length}</b>books</div><div><b>${authors.size}</b>authors</div><div><b>${genres.size}</b>genres</div>
     <span class="status" id="status">${esc(status)}</span>${tools("rf", "Check Drive for new books", true)}</div>
+    ${libSlot()}
     <div class="case">${!view.q ? sugHTML(sugItems()) : sugHTML([])}<div class="plank top-board"></div>
     <div class="shelfwrap"><div class="shelf" aria-label="Bookshelf">${r.length ? r.map((b, i) => spine(b, i)).join("") : `<span class="empty-shelf">No books match.</span>`}</div></div>
     <div class="plank"></div></div>`;
@@ -928,11 +942,7 @@ function libraryView() {
   W.addEventListener("scroll", onShelfScroll, { passive: true });
   const gc = {}; books.forEach(b => gc[b.genre] = (gc[b.genre] || 0) + 1);
   const showS = view.panel === "search" || !!view.q, showF = view.panel === "filter";
-  $("bar").hidden = !showS && !showF;
-  $("bar").innerHTML = (showS ? `<div class="row"><input type="search" id="q" placeholder="Search title, author, series or genre" aria-label="Search" value="${esc(view.q)}"></div>` : "")
-    + (showF ? `<div class="row${showS ? " gap" : ""}"><label class="lab">Group by <select id="grp">${GROUPS.map(([v, t]) => `<option value="${v}">${t}</option>`).join("")}</select></label>
-    <label class="lab">Sort by <select id="srt">${SORTS.map(([v, t]) => `<option value="${v}">${t}</option>`).join("")}</select></label></div>
-    ${filterPanel()}` : "");
+  $("bar").hidden = true; $("bar").innerHTML = "";
   if (showF) { $("grp").value = view.grp; $("srt").value = view.srt;
     $("grp").onchange = e => { view.grp = e.target.value; saveView(); libraryView(); };
     $("srt").onchange = e => { view.srt = e.target.value; saveView(); libraryView(); }; }
@@ -944,7 +954,7 @@ function libraryView() {
   const nh = books.length - books.filter(b => !isHidden(b)).length;
   if (nh) h += `<p class="small fnote">${nh} ${nh === 1 ? "book is" : "books are"} hidden by your filters. <button class="lnk" id="clrG">Show all</button></p>`;
   if (!r.length) h += `<p class="msg">${view.q ? `No books match “${esc(view.q)}”${nh ? " among the books showing" : ""}.` : "Every book is hidden by your filters."}</p>`;
-  else h += shelves(r).map(({ name, books: bs }) => `<h2>${FGROUPS.some(([g]) => g === view.grp) ? `<i class="hdot" style="background:${keyCol(view.grp, keyOf(view.grp, bs[0]))}"></i>` : ""}${esc(name)} <small>${bs.length} ${bs.length > 1 ? "books" : "book"}</small></h2><div class="grid">${bs.map(card).join("")}</div>`).join("");
+  else h += shelves(r).map(({ name, books: bs }) => `<h2>${FGROUPS.some(([g]) => g === view.grp) ? `<i class="hdot" style="background:${keyCol(view.grp, keyOf(view.grp, bs[0]))}"></i>` : ""}${esc(name)} <small>${bs.length} ${bs.length > 1 ? "books" : "book"}</small></h2><div class="rows">${bs.map(card).join("")}</div>`).join("");
   $("main").innerHTML = h;
   if ($("clrG")) $("clrG").onclick = () => { hide = {}; ls.set("abp.hide", hide); libraryView(); };
   sugWire();
@@ -984,8 +994,10 @@ async function loadMedia(type, force) {
   if (view.tab === type && !view.b) softRender();
 }
 function mediaHead(s, count, noun) {
+  const k = s.type === "music" ? "mq" : s.type === "sheet" ? "sq" : "", ph = s.type === "music" ? "Search albums, artists and songs" : "Search titles and folders";
+  const slot = k && (view.panel === "search" || view[k]) ? `<div class="slot" id="slot"><div class="row"><input type="search" id="${k}" placeholder="${ph}" aria-label="Search ${esc(s.label.toLowerCase())}" value="${esc(view[k] || "")}"></div></div>` : "";
   return `${tabs()}<h1>${esc(s.label)}</h1>
-    <div class="stats"><div><b>${count}</b>${noun}</div><span class="status">${mediaBusy[s.type] ? "Checking Drive…" : ""}</span>${s.type === "music" || s.type === "sheet" ? tools("mrf", "Check Drive for new files", false) : `<span class="tools"><button class="ib ti" id="mrf" title="Check Drive for new files" aria-label="Refresh">${ICON.refresh}</button></span>`}</div><div style="height:22px"></div>`;
+    <div class="stats"><div><b>${count}</b>${noun}</div><span class="status">${mediaBusy[s.type] ? "Checking Drive…" : ""}</span>${s.type === "music" || s.type === "sheet" ? tools("mrf", "Check Drive for new files", false) : `<span class="tools"><button class="ib ti" id="mrf" title="Check Drive for new files" aria-label="Refresh">${ICON.refresh}</button></span>`}</div>${slot}<div style="height:22px"></div>`;
 }
 function mediaWire(s) { $("mrf").onclick = () => loadMedia(s.type, true); }
 function mediaError(s, d) {
@@ -1065,8 +1077,7 @@ function musicView() {
   const s = SOURCES.find(x => x.type === "music"), d = mediaData.music;
   loadMedia("music");
   $("hd").innerHTML = mediaHead(s, albums.length, albums.length === 1 ? "album" : "albums");
-  $("bar").hidden = !(view.panel === "search" || view.mq);
-  $("bar").innerHTML = $("bar").hidden ? "" : `<div class="row"><input type="search" id="mq" placeholder="Search albums, artists and songs" aria-label="Search music" value="${esc(view.mq || "")}"></div>`;
+  $("bar").hidden = true;
   if ($("mq")) $("mq").oninput = e => { view.mq = e.target.value; musicList(); };
   mediaWire(s);
   musicList();
@@ -1111,8 +1122,7 @@ function sheetView() {
   const s = SOURCES.find(x => x.type === "sheet"), d = mediaData.sheet, all = scores();
   loadMedia("sheet");
   $("hd").innerHTML = mediaHead(s, all.length, all.length === 1 ? "score" : "scores");
-  $("bar").hidden = !(view.panel === "search" || view.sq);
-  $("bar").innerHTML = $("bar").hidden ? "" : `<div class="row"><input type="search" id="sq" placeholder="Search titles and folders" aria-label="Search sheet music" value="${esc(view.sq || "")}"></div>`;
+  $("bar").hidden = true;
   if ($("sq")) $("sq").oninput = e => { view.sq = e.target.value; sheetList(); };
   mediaWire(s);
   sheetList();

@@ -44,6 +44,21 @@ h2 small{font-weight:500;color:var(--mute);font-size:14px}
 .ib.ti.dot{position:relative}.ib.ti.dot::after{content:"";position:absolute;top:5px;right:5px;width:8px;height:8px;border-radius:50%;background:var(--acc);box-shadow:0 0 0 2px #232a3d}
 .row.gap{margin-top:10px}
 .fnote{margin:14px 0 0}
+.slot{background:var(--bg);color:var(--ink);border-radius:14px;padding:12px;margin:14px 0 2px;box-shadow:0 4px 14px rgba(0,0,0,.3)}
+.slot input[type=search]{width:100%}
+.slot p.small,.slot p{color:var(--mute)}
+@media(max-width:600px){.slot label.lab{flex:1 1 40%}.slot select{flex:1;min-width:0}}
+.slot .fpan{max-height:min(55vh,460px)}
+.sug-back{height:44px;border-radius:22px;border:1px solid #46506a;background:transparent;color:#e6e9f0;padding:0 16px;font:600 14px Archivo,sans-serif;cursor:pointer}
+.rows{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,340px),1fr));gap:6px}
+.card.rowc{grid-template-columns:6px minmax(0,1fr) auto;align-items:center;border-radius:10px;min-height:56px}
+.card.rowc .st{align-self:stretch}
+.card.rowc .bd{padding:8px 12px;gap:1px;min-width:0}
+.card.rowc b{font-size:15px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.card.rowc .meta{font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.card.rowc .prog{margin-top:5px;height:3px}
+.card.rowc .rt{padding:0 12px;font-size:13px;font-weight:600;color:var(--mute);white-space:nowrap}
+.card.rowc .rt.done{color:#3a9a6a}
 .hdot{width:12px;height:12px;border-radius:50%;display:inline-block;flex:none;align-self:center}
 .fpan{max-height:min(62vh,520px);overflow-y:auto;margin-top:10px;overscroll-behavior:contain}
 .fhelp{margin:0 0 6px}
