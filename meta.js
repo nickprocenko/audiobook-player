@@ -19,9 +19,14 @@
     }
     return {
       size,
+      // One request for a longer stretch (chapter names stored together), outside the block cache.
+      async span(off, len) { if (++reads > 250) throw new Error("too many reads"); len = Math.max(0, Math.min(len, size - off)); return new Uint8Array(await fetchRange(off, off + len - 1)); },
       async read(off, len) {
         len = Math.max(0, Math.min(len, size - off));
         const out = new Uint8Array(len);
+        // Ask for every block the read needs at once, not one after another.
+        const first = Math.floor(off / BLK), last = Math.floor((off + Math.max(len, 1) - 1) / BLK);
+        if (last > first) await Promise.all(Array.from({ length: last - first + 1 }, (_, k) => block(first + k)));
         let p = 0;
         while (p < len) {
           const at = off + p, i = Math.floor(at / BLK), b = await block(i);
@@ -181,9 +186,9 @@
       traks.push(info);
     }
     const chapIds = new Set(traks.flatMap(t => t.chap));
-    const ct = traks.find(t => chapIds.has(t.id));
+    const ct = nero.length > 1 ? null : traks.find(t => chapIds.has(t.id));
     if (ct && ct.mdia) {
-      try { chapters = await textTrack(r, ct.mdia); } catch (e) { chapters = []; }
+      try { chapters = await textTrack(r, ct.mdia); } catch (e) { if (!/too many reads|undefined|null|Invalid/i.test(e.message)) throw e; chapters = []; }
     }
     if (!chapters.length) chapters = nero;
     chapters.sort((a, b) => a.t - b.t);
@@ -224,13 +229,18 @@
       let o = chunks[c];
       for (let k = 0; k < per && s < count; k++, s++) { offs.push(o); o += sizes[s]; }
     }
+    // Chapter names: one request when they sit close together, else a few at a time.
+    const n = Math.min(offs.length, 400), lo = Math.min(...offs.slice(0, n)), hi = Math.max(...offs.slice(0, n).map((o, i) => o + Math.min(sizes[i], 1024)));
+    let get;
+    if (n && hi - lo <= 4 * 1048576) { const all = await r.span(lo, hi - lo); get = i => Promise.resolve(all.subarray(offs[i] - lo, offs[i] - lo + Math.min(sizes[i], 1024))); }
+    else get = i => r.read(offs[i], Math.min(sizes[i], 1024));
     const out = [];
-    for (let i = 0; i < offs.length; i++) {
-      const b = await r.read(offs[i], Math.min(sizes[i], 1024));
-      const len = be16(b, 0);
-      const raw = b.subarray(2, 2 + len);
-      const title = raw[0] === 0xfe && raw[1] === 0xff ? decode(raw, 1) : decode(raw, 3);
-      out.push({ t: times[i], title });
+    for (let i = 0; i < n; i += 12) {
+      const part = await Promise.all(Array.from({ length: Math.min(12, n - i) }, (_, k) => get(i + k)));
+      part.forEach((b, k) => {
+        const len = be16(b, 0), raw = b.subarray(2, 2 + len);
+        out.push({ t: times[i + k], title: raw[0] === 0xfe && raw[1] === 0xff ? decode(raw, 1) : decode(raw, 3) });
+      });
     }
     return out;
   }

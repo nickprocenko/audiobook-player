@@ -122,11 +122,19 @@ const rangeOf = id => async (a, b) => {
    Every audio file under the Audiobooks folder is matched to a book from its tags, its file name and
    the folders around it; separate books dropped loose in one folder each become their own book. */
 const tagCache = ls.get("abp.tags", {});
+let metaFails = 0;
 async function metaFor(f) {
   const c = tagCache[f.id];
-  if (c && c.m === f.modifiedTime) return c;
-  let m = { tags: {}, chapters: [] };
-  try { m = await MediaMeta.readMeta(f, rangeOf(f.id)); } catch (e) {}
+  if (c && c.m === f.modifiedTime && !(c.err && c.err < 3)) return c;
+  let m;
+  try { m = await MediaMeta.readMeta(f, rangeOf(f.id)); }
+  catch (e) {
+    // A failed read (connection dropped, app closed) is tried again on the next scan, up to three times.
+    metaFails++;
+    const out = { m: f.modifiedTime, tags: {}, ch: [], err: (c && c.m === f.modifiedTime ? c.err || 0 : 0) + 1 };
+    tagCache[f.id] = out;
+    return out;
+  }
   const out = { m: f.modifiedTime, tags: m.tags, ch: (m.chapters || []).slice(0, 400).map(c => [Math.round(c.t * 10) / 10, c.title || ""]) };
   tagCache[f.id] = out;
   return out;
@@ -155,7 +163,7 @@ function fromText(text, hints) {
   return { title: rest[0] || "", author };
 }
 
-async function scan(progress) {
+async function scan(progress, partial) {
   // 1. Walk the folder tree.
   const folders = new Map([[ROOT, { name: "", path: [], parent: null }]]);
   const files = [];
@@ -164,7 +172,7 @@ async function scan(progress) {
     const batch = queue.splice(0, 6);
     await Promise.all(batch.map(async id => {
       const kids = await children(id);
-      seen++; progress(`Checking Drive: ${seen} folders`);
+      seen++; progress(`Checking Drive: ${seen} folders, ${files.length} files`);
       const me = folders.get(id);
       for (const k of kids) {
         if (k.mimeType === FOLDER) { folders.set(k.id, { name: k.name, path: me.path.concat(k.name), parent: id }); queue.push(k.id); }
@@ -191,32 +199,48 @@ async function scan(progress) {
     list.forEach((f, i) => { const k = allLead && medium ? "" : keys[i].key; if (!m.has(k)) m.set(k, { folder: fid, files: [], text: keys[i].text }); m.get(k).files.push(f); });
     clusters.push(...m.values());
   }
-  // 3. Read tags (and chapter marks) from the first and last file of each group; split or merge by album tag.
-  let done = 0;
-  const total = clusters.length;
-  const final = [];
-  for (let i = 0; i < clusters.length; i += 4) {
-    await Promise.all(clusters.slice(i, i + 4).map(async c => {
-      const first = await metaFor(c.files[0]);
-      const last = c.files.length > 1 ? await metaFor(c.files[c.files.length - 1]) : first;
-      c.tags = first.tags;
-      if (c.files.length > 1 && first.tags.album && last.tags.album && norm(first.tags.album) !== norm(last.tags.album)) {
-        const parts = new Map();
-        for (const f of c.files.slice(0, 80)) {
-          const t = (await metaFor(f)).tags;
-          const k = norm(t.album) || "?";
-          if (!parts.has(k)) parts.set(k, { folder: c.folder, files: [], text: c.text, tags: t });
-          parts.get(k).files.push(f);
-        }
-        final.push(...parts.values());
-      } else final.push(c);
-      done++; progress(`Reading tags: ${done} of ${total}`);
-    }));
-  }
+  // 3. Read tags (and chapter marks) from the first and last file of each group, six groups at a time;
+  //    split or merge by album tag. Files read before are taken from the saved results.
+  metaFails = 0;
+  const total = clusters.length, final = [], pending = new Set(clusters);
+  let done = 0, lastShow = 0;
+  const peek = f => { const c = tagCache[f.id]; return c && c.m === f.modifiedTime ? c.tags : null; };
+  const show = force => {
+    if (!force && Date.now() - lastShow < 1500) return;
+    lastShow = Date.now();
+    ls.set("abp.tags", tagCache);
+    if (partial) partial(assemble(final.concat([...pending].map(c => Object.assign({}, c, { tags: peek(c.files[0]) || undefined })))));
+  };
+  const one = async c => {
+    const [first, last] = await Promise.all([metaFor(c.files[0]), c.files.length > 1 ? metaFor(c.files[c.files.length - 1]) : null]);
+    c.tags = first.tags;
+    if (last && first.tags.album && last.tags.album && norm(first.tags.album) !== norm(last.tags.album)) {
+      const parts = new Map();
+      const ts = await Promise.all(c.files.slice(0, 80).map(f => metaFor(f)));
+      c.files.slice(0, 80).forEach((f, k) => {
+        const t = ts[k].tags, key = norm(t.album) || "?";
+        if (!parts.has(key)) parts.set(key, { folder: c.folder, files: [], text: c.text, tags: t });
+        parts.get(key).files.push(f);
+      });
+      final.push(...parts.values());
+    } else final.push(c);
+    pending.delete(c);
+    ls.set("abp.tags", tagCache); // saved per book, so closing the app loses nothing already read
+    done++; progress(`Reading tags: ${done} of ${total} books`); show();
+  };
+  // Groups whose tags are already saved go first, so the shelf fills straight away.
+  const todoQ = clusters.slice().sort((a, b) => (peek(a.files[0]) ? 0 : 1) - (peek(b.files[0]) ? 0 : 1));
+  show(true); // books from file names straight away; tags refine them as they arrive
+  await Promise.all(Array.from({ length: 6 }, async () => { while (todoQ.length) await one(todoQ.shift()); }));
   ls.set("abp.tags", tagCache);
+  // A scan with failed reads counts as unfinished, so the next open tries those files again.
+  return Object.assign(assemble(final), { at: metaFails ? 0 : Date.now() });
+
+  function assemble(groups) {
   // Same album tag in the same folder: one book.
   const merged = [];
-  for (const c of final) {
+  for (const c0 of groups) {
+    const c = Object.assign({}, c0, { files: c0.files.slice() });
     const twin = c.tags && c.tags.album && merged.find(x => x.folder === c.folder && x.tags && norm(x.tags.album) === norm(c.tags.album));
     if (twin) twin.files.push(...c.files); else merged.push(c);
   }
@@ -243,8 +267,9 @@ async function scan(progress) {
   }
   const list = [...books.values()];
   list.forEach(b => b.files.sort((x, y) => coll.compare(x.p + "/" + x.n, y.p + "/" + y.n)));
+  return { at: 0, books: list };
+  }
   function slim(f) { const m = tagCache[f.id] || {}; return { id: f.id, n: f.name, s: +f.size || 0, mt: mimeOf(f), p: (folders.get(f.parent) || {}).name || "", ch: m.ch || [], mp4: MediaMeta.isMp4(f) }; }
-  return { at: Date.now(), books: list };
 }
 function pickCover(imgs, title, files, alone) {
   if (!imgs.length) return null;
@@ -320,9 +345,9 @@ async function lookupAll() {
   lookRunning = true;
   const todo = scanData.books.filter(b => { const p = look[b.key]; return !p || p.v !== LV || (p.none && Date.now() - p.at > 7 * 864e5); });
   let n = 0;
-  for (let i = 0; i < todo.length; i += 3) {
-    await Promise.all(todo.slice(i, i + 3).map(lookup));
-    n += 3; setStatus(`Looking up books online: ${Math.min(n, todo.length)} of ${todo.length}`);
+  for (let i = 0; i < todo.length; i += 5) {
+    await Promise.all(todo.slice(i, i + 5).map(lookup));
+    n += 5; setStatus(`Looking up books online: ${Math.min(n, todo.length)} of ${todo.length}`);
     rebuild(); if (n % 9 === 0 || n >= todo.length) softRender();
   }
   lookRunning = false; setStatus(""); rebuild(); softRender();
@@ -837,7 +862,10 @@ async function refresh(force) {
   if ((force || stale) && !scanning) {
     scanning = true;
     try {
-      scanData = await scan(setStatus);
+      // Show books as they are found while there is no finished list yet; save them as we go,
+      // so closing the app partway picks up where it left off (tags already read are kept).
+      const firstTime = !scanData || !scanData.at;
+      scanData = await scan(setStatus, firstTime ? d => { scanData = d; ls.set("abp.scan", d); rebuild(); softRender(); } : null);
       ls.set("abp.scan", scanData); setStatus(""); rebuild(); softRender();
       await fetchCorrections(); rebuild(); softRender();
     } catch (e) {
