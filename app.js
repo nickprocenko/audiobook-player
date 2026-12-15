@@ -495,6 +495,7 @@ function pct(b) {
 /* ================= Views ================= */
 let view = { tab: "audio", b: null, q: "", g: "", grp: "author", srt: "az" };
 Object.assign(view, ls.get("abp.view", {}), { b: null });
+if (view.tab === "downloads") view.tab = "audio"; // Downloads used to be in the media menu
 // Group by sets the shelves; sort by orders books on each shelf.
 const GROUPS = [["genre", "Genre"], ["year", "Release date"], ["author", "Author"], ["series", "Series"], ["status", "Status"], ["none", "None"]];
 const SORTS = [["az", "Title A to Z"], ["za", "Title Z to A"], ["recent", "Recently played"], ["added", "Recently added"]];
@@ -508,8 +509,29 @@ function setStatus(s) { status = s; const el = $("status"); if (el) el.textConte
 let libHas = ls.get("abp.libHas", {});
 function tabs() {
   const list = SOURCES.filter(s => s.type === "audio" || s.type === view.tab || libHas[s.type]);
-  return `<div class="libsw"><label><span class="vh">Media type</span><select id="mtype">${list.map(s => `<option value="${s.type}" ${view.tab === s.type ? "selected" : ""}>${esc(s.label)}</option>`).join("")}<option value="downloads" ${view.tab === "downloads" ? "selected" : ""}>Downloads</option></select></label></div>`;
+  return `<div class="libsw"><label><span class="vh">Media type</span><select id="mtype">${list.map(s => `<option value="${s.type}" ${view.tab === s.type ? "selected" : ""}>${esc(s.label)}</option>`).join("")}</select></label>
+    <button class="ib" id="opts" aria-label="Settings" title="Settings"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19.4 13a7.5 7.5 0 0 0 0-2l2-1.6-2-3.4-2.4 1a7.6 7.6 0 0 0-1.7-1L15 3.5h-4l-.4 2.5a7.6 7.6 0 0 0-1.7 1l-2.4-1-2 3.4L6.6 11a7.5 7.5 0 0 0 0 2l-2 1.6 2 3.4 2.4-1a7.6 7.6 0 0 0 1.7 1l.4 2.5h4l.4-2.5a7.6 7.6 0 0 0 1.7-1l2.4 1 2-3.4zM13 15.5a3.5 3.5 0 1 1 0-7 3.5 3.5 0 0 1 0 7z" transform="translate(-1 0)"/></svg></button>
+    ${dlButton()}</div>`;
 }
+// Downloads live behind a button in the top right corner; a ring fills while something is downloading.
+let dlProg = null; // { done, total } bytes while downloading
+function dlButton() {
+  const f = dlProg && dlProg.total ? dlProg.done / dlProg.total : 0, C = 2 * Math.PI * 16;
+  return `<button class="ib dlb${dlProg ? " busy" : ""}" id="dlBtn" aria-label="Downloads${dlProg ? `, downloading ${Math.floor(f * 100)}%` : ""}" title="Downloads">
+    <svg viewBox="0 0 36 36" aria-hidden="true"><circle class="ring-bg" cx="18" cy="18" r="16"/><circle class="ring" id="dlRing" cx="18" cy="18" r="16" stroke-dasharray="${C}" stroke-dashoffset="${C * (1 - f)}" transform="rotate(-90 18 18)"/>
+    <path d="M18 9.5v12M12.5 16.5l5.5 5.5 5.5-5.5M11.5 26h13" class="arw"/></svg></button>`;
+}
+function drawDlBtn() {
+  const b = $("dlBtn"); if (!b) return;
+  const f = dlProg && dlProg.total ? dlProg.done / dlProg.total : 0, C = 2 * Math.PI * 16;
+  b.classList.toggle("busy", !!dlProg); $("dlRing").setAttribute("stroke-dashoffset", String(C * (1 - f)));
+  b.setAttribute("aria-label", "Downloads" + (dlProg ? `, downloading ${Math.floor(f * 100)}%` : ""));
+}
+function openDownloads() { view.page = "downloads"; view.b = null; render(); scrollTo(0, 0); }
+document.addEventListener("click", e => {
+  if (e.target.closest("#dlBtn")) return openDownloads();
+  if (e.target.closest("#opts")) { view.page = "settings"; render(); scrollTo(0, 0); }
+});
 document.addEventListener("change", e => {
   if (e.target.id !== "mtype") return;
   view.tab = e.target.value; view.b = null; view.page = ""; saveView(); render(); scrollTo(0, 0);
@@ -710,12 +732,19 @@ function sugWire() {
   S.querySelectorAll(".sug-dot").forEach(d => d.onclick = e => { e.stopPropagation(); sugGo(+d.dataset.d, n); });
   S.addEventListener("keydown", e => { if (e.key === "ArrowRight") sugGo(sugIdx + 1, n); else if (e.key === "ArrowLeft") sugGo(sugIdx - 1, n); });
 }
+// A spine: the genre colour, a band of the book's own cover art near the top (or plain bands when
+// there's no cover), and the title running up it.
+function spine(b, i) {
+  const h = 118 + ((b.title.length * 7 + i * 13) % 58), v = hue(b.id) % 3;
+  return `<button class="sp" data-b="${esc(b.id)}" title="${esc(b.title + " — " + b.author)}" aria-label="${esc(b.title + ", " + b.author)}" style="height:${h}px;--g:${gcol(b.genre)}">
+    ${b.cover ? `<img class="sp-art v${v}" src="${esc(b.cover)}" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.replaceWith(Object.assign(document.createElement('i'),{className:'sp-band'}))">` : `<i class="sp-band"></i>`}<span class="sp-t">${esc(b.title)}</span></button>`;
+}
 function libraryView() {
   const r = shown(), authors = new Set(books.map(b => b.author)), genres = new Set(books.map(b => b.genre));
   $("hd").innerHTML = `${tabs()}<h1>Audiobooks</h1>
     <div class="stats"><div><b>${books.length}</b>books</div><div><b>${authors.size}</b>authors</div><div><b>${genres.size}</b>genres</div>
-    <span class="status" id="status">${esc(status)}</span><button class="btn" id="rf" title="Check Drive for new books">Refresh</button><button class="btn" id="opts">Settings</button></div>
-    <div class="shelfwrap"><div class="shelf" aria-label="Bookshelf">${r.length ? r.map((b, i) => `<button class="sp" data-b="${esc(b.id)}" title="${esc(b.title + " — " + b.author)}" style="height:${118 + ((b.title.length * 7 + i * 13) % 58)}px;background:${gcol(b.genre)}">${esc(b.title)}</button>`).join("") : `<span class="empty-shelf">No books match.</span>`}</div></div>
+    <span class="status" id="status">${esc(status)}</span><button class="btn" id="rf" title="Check Drive for new books">Refresh</button></div>
+    <div class="shelfwrap"><div class="shelf" aria-label="Bookshelf">${r.length ? r.map((b, i) => spine(b, i)).join("") : `<span class="empty-shelf">No books match.</span>`}</div></div>
     <div class="plank"></div>`;
   const gc = {}; books.forEach(b => gc[b.genre] = (gc[b.genre] || 0) + 1);
   $("bar").hidden = false;
@@ -728,7 +757,6 @@ function libraryView() {
   $("grp").onchange = e => { view.grp = e.target.value; saveView(); libraryView(); };
   $("srt").onchange = e => { view.srt = e.target.value; saveView(); libraryView(); };
   $("rf").onclick = () => refresh(true);
-  $("opts").onclick = () => { view.page = "settings"; render(); scrollTo(0, 0); };
   if (!books.length) { $("main").innerHTML = `<p class="msg">${scanData ? "No audiobooks found in the folder yet." : "Reading the Drive folder…"}</p>`; return; }
   const P = pos(), cont = books.filter(b => P[b.id]).sort((a, b) => P[b.id].at - P[a.id].at).slice(0, 4);
   let h = !view.q && !view.g ? sugHTML(sugPicks()) : "";
@@ -772,9 +800,9 @@ async function loadMedia(type, force) {
 }
 function mediaHead(s, count, noun) {
   return `${tabs()}<h1>${esc(s.label)}</h1>
-    <div class="stats"><div><b>${count}</b>${noun}</div><span class="status">${mediaBusy[s.type] ? "Checking Drive…" : ""}</span><button class="btn" id="mrf" title="Check Drive for new files">Refresh</button><button class="btn" id="opts">Settings</button></div><div style="height:22px"></div>`;
+    <div class="stats"><div><b>${count}</b>${noun}</div><span class="status">${mediaBusy[s.type] ? "Checking Drive…" : ""}</span><button class="btn" id="mrf" title="Check Drive for new files">Refresh</button></div><div style="height:22px"></div>`;
 }
-function mediaWire(s) { $("mrf").onclick = () => loadMedia(s.type, true); $("opts").onclick = () => { view.page = "settings"; render(); scrollTo(0, 0); }; }
+function mediaWire(s) { $("mrf").onclick = () => loadMedia(s.type, true); }
 function mediaError(s, d) {
   return d && d.err && !(d.items && d.items.length) ? `<div class="err"><b>Couldn't read the ${esc(s.label)} folder.</b><br>${d.err === 404 ? "This Google account can't see it yet. Ask Nick to share the Media Library folder with this account." : "Check your connection and tap Refresh."}</div>` : "";
 }
@@ -1052,11 +1080,24 @@ function softRender() { const a = document.activeElement; if ((a && a.id === "q"
 function render() {
   if (view.page === "settings") return settingsView();
   if (view.b) return bookView();
-  if (view.tab === "downloads") return downloadsView();
+  if (view.page === "downloads") return downloadsView();
   if (view.tab === "sheet") return sheetView();
   if (view.tab === "music") return musicView();
   if (view.tab !== "audio") return soonView();
   libraryView();
+}
+// Tapping a spine takes the book off the shelf: it lifts up, tips towards you, and its page opens.
+let pulling = false;
+function pullOff(sp) {
+  if (pulling) return; const id = sp.dataset.b;
+  if (calm() || !sp.animate) return go(id);
+  pulling = true; sp.classList.add("pulled");
+  const a = sp.animate([
+    { transform: "translateY(0) rotateY(0) scale(1)", opacity: 1 },
+    { transform: "translateY(-34px) rotateY(0) scale(1)", opacity: 1, offset: 0.45 },
+    { transform: "translateY(-34px) rotateY(-75deg) scale(1.5)", opacity: 0 }], { duration: 520, easing: "cubic-bezier(.3,.7,.4,1)" });
+  const done = () => { pulling = false; go(id); };
+  a.onfinish = done; a.oncancel = done;
 }
 function go(id) {
   view.b = id; view.page = "";
@@ -1066,7 +1107,7 @@ function go(id) {
 document.addEventListener("click", e => {
   const ch = e.target.closest(".chip"); if (ch) { view.g = ch.dataset.g; saveView(); return libraryView(); }
   const sp = e.target.closest(".sp");
-  if (sp) { const el = document.getElementById("c" + sp.dataset.b); if (el) { el.scrollIntoView({ behavior: matchMedia("(prefers-reduced-motion:reduce)").matches ? "auto" : "smooth", block: "center" }); el.classList.remove("flash"); void el.offsetWidth; el.classList.add("flash"); } return; }
+  if (sp) return pullOff(sp);
   const sc = e.target.closest(".card[data-s]"); if (sc) return openScore(sc.dataset.s);
   const c = e.target.closest(".card"); if (c) return go(c.dataset.b);
   const u = e.target.closest(".chs button");
@@ -1250,7 +1291,7 @@ function plan(commit) {
 function schedSync(ms) { clearTimeout(dlTimer); dlTimer = setTimeout(syncDownloads, ms == null ? 1500 : ms); }
 function setDl(m) { dlMsg = m; const el = $("dlMsg"); if (el) el.textContent = m; }
 let lastDraw = 0;
-function drawDl(force) { if (!force && Date.now() - lastDraw < 1500) return; lastDraw = Date.now(); if (view.page === "settings") dlList(); else if (view.tab === "downloads" && !view.b && !view.page) downloadsView(); else if (view.b && $("dl")) { const b = byId.get(view.b); if (b && pins[b.id]) $("dl").textContent = dlPct(b) < 100 ? `Downloading ${dlPct(b)}%` : "Downloaded ✓"; } }
+function drawDl(force) { if (!force && Date.now() - lastDraw < 1500) return; lastDraw = Date.now(); if (view.page === "settings") dlList(); else if (view.page === "downloads" && !view.b) downloadsView(); else if (view.b && $("dl")) { const b = byId.get(view.b); if (b && pins[b.id]) $("dl").textContent = dlPct(b) < 100 ? `Downloading ${dlPct(b)}%` : "Downloaded ✓"; } }
 async function syncDownloads() {
   if (!scanData || !("caches" in window)) return;
   const my = ++dlGen;
@@ -1265,7 +1306,9 @@ async function syncDownloads() {
   }
   drawDl(true);
   const todo = [...wanted].filter(([, [f, k]]) => !(have.get(f.id) && have.get(f.id).has(k)));
-  if (!todo.length) { setDl(pl.want.length ? "Downloads are up to date." : "Nothing to download yet."); return; }
+  if (!todo.length) { dlProg = null; drawDlBtn(); setDl(pl.want.length ? "Downloads are up to date." : "Nothing to download yet."); return; }
+  const tb = todo.reduce((a, [, [f, k]]) => a + Math.min(BLOCK, f.s - k * BLOCK), 0);
+  dlProg = { done: 0, total: tb }; drawDlBtn();
   if (navigator.storage && navigator.storage.persist && !ls.get("abp.persistAsked", false)) { ls.set("abp.persistAsked", true); navigator.storage.persist().then(v => ls.set("abp.persist", v)).catch(() => {}); }
   let i = 0, done = 0;
   const worker = async () => {
@@ -1280,13 +1323,13 @@ async function syncDownloads() {
         if (my !== dlGen) return;
         await cache.put(key, new Response(buf, { headers: { "Content-Type": "application/octet-stream" } }));
         if (!have.has(f.id)) have.set(f.id, new Set());
-        have.get(f.id).add(k); done++;
+        have.get(f.id).add(k); done++; if (dlProg) { dlProg.done += buf.byteLength; drawDlBtn(); }
         setDl(`Downloading: ${gbText((pl.used - (todo.length - done) * BLOCK) / GB)} of ${gbText(pl.used / GB)}`); drawDl();
       } catch (e) { setDl("Downloads paused: " + (/QuotaExceeded/i.test(e.name) ? "the phone is out of space." : "couldn't reach Drive.")); i = todo.length; return; }
     }
   };
   await Promise.all([worker(), worker(), worker()]);
-  if (my === dlGen && done === todo.length) setDl("Downloads are up to date.");
+  if (my === dlGen) { dlProg = null; drawDlBtn(); if (done === todo.length) setDl("Downloads are up to date."); }
   drawDl(true);
 }
 addEventListener("online", () => schedSync(500));
@@ -1317,13 +1360,13 @@ function settingsView() {
     <h2>Fixes to titles and authors</h2><p class="small">${corr.canWrite ? `Your fixes are saved to a shared list in the Audiobooks folder (${esc(CORR_NAME)}), so everyone you share the folder with sees them.` : "Fixes from the folder owner reach everyone. Your own fixes stay on this phone."} ${Object.keys(shared.b).length + Object.keys(shared.mv).length} shared, ${Object.keys(ed.b).length + Object.keys(ed.mv).length} on this phone only.</p>
     <h2>Account</h2><p class="small">Signed in${u && u.email ? " as " + esc(u.email) : ""}. The app can read your Drive${hasFileScope() ? " and save its own fixes file" : ""}; it never changes your audio.</p>
     <p class="small">Downloads ${ls.get("abp.persist", false) ? "are protected from being cleared when the phone runs low on space." : "may be cleared by the browser if the phone runs very low on space."}</p>`;
-  $("bk").onclick = () => { view.page = ""; render(); };
+  $("bk").onclick = () => { view.page = view.from === "downloads" ? "downloads" : ""; view.from = ""; render(); };
   const save = () => { ls.set("abp.dl", dl); schedSync(300); dlList(); };
   $("oSmart").onchange = e => { dl.smart = e.target.checked; save(); };
   $("oLim").oninput = e => { dl.limit = +e.target.value; $("oLimV").textContent = gbText(LIMITS[dl.limit]); dlList(); };
   $("oLim").onchange = save;
   $("oMob").onchange = e => { dl.mobile = e.target.checked; save(); };
-  $("goDl").onclick = () => { view.page = ""; view.b = null; view.tab = "downloads"; saveView(); render(); scrollTo(0, 0); };
+  $("goDl").onclick = openDownloads;
   $("oCount").onchange = e => { opts.countFin = e.target.checked; ls.set("abp.opts", opts); };
   $("oSug").onchange = e => { opts.sugg = e.target.checked; ls.set("abp.opts", opts); };
   if ($("sugReset")) $("sugReset").onclick = () => { sugNo = {}; ls.set("abp.sugNo", sugNo); ls.set("abp.sug", null); settingsView(); toast("Dismissed books can be suggested again."); };
@@ -1346,12 +1389,13 @@ function downloadsView() {
   const archived = books.filter(b => isArchived(b, P)).sort((a, b) => P[b.id].at - P[a.id].at);
   const where = b => { const p = P[b.id], u = p && b.units[unitAt(b, p.f, p.t)]; return u ? `${u.label}${b.units.length > 1 ? " of " + b.units.length : ""}` : ""; };
   const status = b => fin[b.id] ? "Finished" : P[b.id] ? "In progress" : b.kind === "music" ? "Album" : "Not started";
-  $("hd").innerHTML = `${tabs()}<h1>Downloads</h1>
+  const back = (SOURCES.find(x => x.type === view.tab) || SOURCES[0]).label;
+  $("hd").innerHTML = `<button class="back" id="bk">← ${esc(back)}</button><h1>Downloads</h1>
     <div class="stats"><div><b>${gbText(onPhone() / GB)}</b>on this phone</div><div><b>${gbText(pl.smartUsed / GB)}</b>of ${gbText(LIMITS[dl.limit])} smart</div>
-    <span class="status" id="dlMsg">${esc(dlMsg)}</span><button class="btn" id="opts">Settings</button></div><div style="height:22px"></div>`;
+    <span class="status" id="dlMsg">${esc(dlMsg)}</span><button class="btn" id="dset">Settings</button></div><div style="height:22px"></div>`;
   let h = "";
   if (playing) h += `<h2>Playing now</h2><ul class="dls">${dlRow(playing.b, `${status(playing.b)} · ${sizeText(playing.b)}`, "")}</ul>`;
-  h += `<h2>Smart downloads <small>most recently played first</small></h2>`;
+  h += `<h2>Smart downloads</h2><p class="small help">Books you're listening to download automatically on Wi-Fi, most recent first, up to your storage limit. Finished books are removed. Books you haven't played in 60 days move to Archived, keeping your place.</p>`;
   h += !dl.smart ? `<p class="small">Smart downloads are off in Settings.</p>`
     : smart.length ? `<ul class="dls">${smart.map(e => dlRow(e.b, e.over ? "Doesn't fit the limit: moves to Archived" : `${where(e.b)} · ${sizeText(e.b)}`,
         `<button class="btn" data-arch="${esc(e.b.id)}">Remove</button><button class="btn" data-ab="${esc(e.b.id)}">Abandon</button>`)).join("")}</ul>`
@@ -1364,7 +1408,8 @@ function downloadsView() {
         `<button class="btn" data-res="${esc(b.id)}">Resume</button><button class="btn" data-ab="${esc(b.id)}">Abandon</button>`)).join("")}</ul>`
     : `<p class="small">Books you stop listening to for 60 days, remove by hand, or that no longer fit go here with their place kept.</p>`;
   $("main").innerHTML = h;
-  $("opts").onclick = () => { view.page = "settings"; render(); scrollTo(0, 0); };
+  $("bk").onclick = () => { view.page = ""; render(); scrollTo(0, 0); };
+  $("dset").onclick = () => { view.page = "settings"; view.from = "downloads"; render(); scrollTo(0, 0); };
   $("main").onclick = e => {
     const t = e.target.closest("button"); if (!t) return;
     const d = t.dataset, id = d.open || d.arch || d.unpin || d.res || d.ab;

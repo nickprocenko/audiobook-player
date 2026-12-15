@@ -16,9 +16,11 @@ their folder until playback for them is added.
 - **Chapters:** a book of many files has one chapter per file, named Chapter 1, 2… A single-file book uses its embedded chapter marks (M4B chapter track or Nero chapters, MP3 CHAP frames); with none it is one track with 30-second skips.
 - **Covers:** an image in the book's Drive folder first (EmbeddedCover.jpg, cover.jpg, or one named like the audio file), otherwise Open Library or Google Books.
 - **Playing:** resume per book, speed, sleep timer, lock-screen and headphone controls. Audio streams from Drive in 2 MB blocks; blocks on the phone are played from there.
-- **Downloads (menu entry "Downloads"):** one page for everything on the phone, in four sections.
+- **Top bar:** the media type picker (media types only), a gear for Settings next to it, and a Downloads button in the top right corner. A ring fills around the Downloads button while something is downloading.
+- **Bookshelf:** each spine carries a band of its book's cover art (plain bands when there's no cover). Tapping a spine lifts the book off the shelf, tips it towards you and opens its page (straight away with reduced motion on).
+- **Downloads (the button in the top right):** one page for everything on the phone, in four sections.
   - *Playing now:* the book playing always downloads in full.
-  - *Smart downloads:* books you've started and not finished, played in the last 60 days, most recent first, downloaded from the top until the size limit (a slider in Settings, 1 GB to start). Each one has Remove and Abandon.
+  - *Smart downloads:* books you've started and not finished, played in the last 60 days, most recent first, downloaded from the top until the size limit (a slider in Settings, 1 GB to start). A short description sits under the heading. Each one has Remove and Abandon.
   - *Downloaded for later:* books you tapped Download on. They stay outside the limit, even before you start them.
   - *Archived:* books pushed past the limit, removed by hand, or unplayed for 60 days. The place is kept and the audio removed, and they don't download again until you press Resume (or play them), which puts them back at the top of smart downloads.
   - *Abandon* (smart or archived) clears the place and sets the book back to Not started; Remove and Abandon show a short Undo.
