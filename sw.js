@@ -5,7 +5,7 @@
      blocks stay (smart downloads up to the size limit, books kept on purpose, the book playing).
    - img/<fileId>?mt=<mime>: cover images from Drive, cached for good.
    - The app's own files: network first, cache when offline, so the app opens without a connection. */
-const VERSION = "v4";
+const VERSION = "v5";
 const API = "https://www.googleapis.com/drive/v3/files/";
 const BLOCK = 2 * 1024 * 1024;
 const SHELL = ["./", "index.html", "app.js", "meta.js", "manifest.webmanifest", "icon-192.png", "icon-512.png", "vendor/pdfjs/pdf.min.mjs", "vendor/pdfjs/pdf.worker.min.mjs"];
@@ -94,13 +94,40 @@ async function image(u, base) {
 async function shell(req) {
   const c = await caches.open("shell-" + VERSION);
   try {
-    const r = await fetch(req);
-    if (r.ok) c.put(req, r.clone());
+    // Ask the server whether the file changed (cheap with ETags) instead of trusting the browser's own cache,
+    // so one reopen is enough to get a new version.
+    const r = await fetch(req.mode === "navigate" ? new Request(req.url, { cache: "no-cache", credentials: "same-origin" }) : new Request(req, { cache: "no-cache" }));
+    if (r.ok) await c.put(req, r.clone());
     return r;
   } catch (e) {
     return (await c.match(req, { ignoreSearch: true })) || (await c.match("index.html")) || Response.error();
   }
 }
+
+/* Update check. The page asks for a fingerprint of the code it loaded ("stamp", from this cache, which holds
+   what it was just served) and later for the live site's ("check", from the network). If they differ, a new
+   version is out and the page offers to reload. */
+const CORE = ["app.js", "meta.js"];
+async function hashText(t) {
+  const d = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(t));
+  return [...new Uint8Array(d)].slice(0, 8).map(b => b.toString(16).padStart(2, "0")).join("");
+}
+async function stamp(page, fromNetwork) {
+  const scope = self.registration.scope, c = await caches.open("shell-" + VERSION);
+  const urls = [fromNetwork ? scope : page.split("#")[0]].concat(CORE.map(p => new URL(p, scope).href));
+  let s = "";
+  for (const u of urls) {
+    const r = fromNetwork ? await fetch(u, { cache: "no-store", credentials: "same-origin" }).catch(() => null) : ((await c.match(u)) || (await c.match(u, { ignoreSearch: true })));
+    if (!r || !r.ok) return null;
+    s += await hashText(await r.text());
+  }
+  return s;
+}
+self.addEventListener("message", e => {
+  const d = e.data || {}, port = e.ports && e.ports[0];
+  if (!port || (d.type !== "stamp" && d.type !== "check")) return;
+  e.waitUntil(stamp(d.page || self.registration.scope, d.type === "check").then(s => port.postMessage(s), () => port.postMessage(null)));
+});
 
 self.addEventListener("fetch", e => {
   const u = new URL(e.request.url);

@@ -103,6 +103,32 @@ const swReady = ("serviceWorker" in navigator)
     .then(() => { swOk = !!navigator.serviceWorker.controller; }).catch(() => {})
   : Promise.resolve();
 
+/* ---- Update banner ----
+   The service worker fingerprints the code this page loaded; when the app comes back to the front (and every
+   30 minutes) the live site's fingerprint is compared with it. A new version shows a banner; nothing reloads
+   until it's tapped, so playback is never cut off. Downloads, places and settings are kept on the phone. */
+let loadedStamp = null, lastCheck = 0;
+function swAsk(type) {
+  const c = "serviceWorker" in navigator && navigator.serviceWorker.controller; if (!c) return Promise.resolve(null);
+  return new Promise(res => {
+    const ch = new MessageChannel(), t = setTimeout(() => res(null), 15000);
+    ch.port1.onmessage = e => { clearTimeout(t); res(e.data); };
+    c.postMessage({ type, page: location.href }, [ch.port2]);
+  });
+}
+async function checkUpdate(force) {
+  if (!navigator.onLine || (!force && Date.now() - lastCheck < 60e3)) return;
+  lastCheck = Date.now();
+  try { const reg = await navigator.serviceWorker.getRegistration(); if (reg) reg.update().catch(() => {}); } catch (e) {}
+  if (!loadedStamp) return;
+  const now = await swAsk("check");
+  if (now && now !== loadedStamp) $("upd").hidden = false;
+}
+swReady.then(async () => { loadedStamp = await swAsk("stamp"); setInterval(() => checkUpdate(), 30 * 60e3); });
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") checkUpdate(); });
+$("upd").onclick = () => { try { savePos(true); } catch (e) {} location.reload(); };
+window.__upd = { check: () => checkUpdate(true), stamp: () => loadedStamp };
+
 /* ================= Drive ================= */
 async function drive(path, params) {
   const u = new URL(API + path);

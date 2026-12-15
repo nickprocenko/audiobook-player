@@ -22,6 +22,8 @@ their folder until playback for them is added.
 - **Music:** albums from the Music folder (Artist / Album / songs works best; disc folders join their album, a cover.jpg in the album folder is its cover). Track titles, order, artist and year come from tags where present, otherwise from file and folder names. Albums play in the same player and mini player as audiobooks, one track after another, always at normal speed; no place is kept per track. An album can be downloaded for offline listening.
 - **Sheet music:** PDFs anywhere in the Sheet Music folder (subfolders become sections). A score opens full screen with the screen kept awake; one page, or two side by side on a wide screen (button: Auto / 1 page / 2 pages). Turn pages by tapping the right side (forward) or left side (back), or with a Bluetooth page-turner pedal (arrow keys, Page Up/Down, Space or Enter). This app only shows the pages; MIDI and practice tools live in a separate music hub app, which can sign in through the same Google Cloud OAuth client by adding its web address as another authorized JavaScript origin. The last page is remembered, and opened scores are kept on the phone for offline use.
 
+- **Updates:** reopening the app is enough to get a new version (no need to reinstall; reinstalling would wipe downloads). While the app is open, it checks for a new version when it comes back to the front and every 30 minutes, and shows "Update available, tap to reload". Nothing reloads until it's tapped, so playback isn't cut off; downloads, places and settings stay.
+
 ## Files
 
 - `index.html` – page and styles
