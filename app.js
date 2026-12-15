@@ -10,7 +10,6 @@ const SOURCES = [
 ];
 const ROOT = SOURCES[0].root;
 const BOOKS_KEY = ""; // optional Google Books API key, for when the free lookup quota runs out
-const AHEAD_MIN = 100; // minutes of audio downloaded ahead while signed in
 const RESCAN_H = 6;
 
 const SCOPE = "https://www.googleapis.com/auth/drive.readonly";
@@ -67,21 +66,23 @@ async function shareTok() { try { const c = await caches.open("abp-auth"); await
 function initGis() {
   if (tc) return true;
   if (!(window.google && google.accounts && google.accounts.oauth2)) return false;
-  tc = google.accounts.oauth2.initTokenClient({ client_id: CLIENT_ID, scope: SCOPE,
+  tc = google.accounts.oauth2.initTokenClient({ client_id: CLIENT_ID, scope: SCOPE, include_granted_scopes: true,
     callback: r => { const p = pend; pend = null; if (!p) return; if (r.error) return p.rej(new Error(r.error_description || r.error));
-      tok = { t: r.access_token, exp: Date.now() + (+r.expires_in || 3600) * 1000 }; ls.set("abp.tok", tok); shareTok().then(p.res); },
+      tok = { t: r.access_token, exp: Date.now() + (+r.expires_in || 3600) * 1000, sc: r.scope || SCOPE }; ls.set("abp.tok", tok); shareTok().then(p.res); },
     error_callback: e => { const p = pend; pend = null; if (p) p.rej(new Error(e.type === "popup_closed" ? "The sign-in window was closed." : (e.message || "Sign-in failed."))); } });
   return true;
 }
 // Must run straight from a tap: browsers only allow Google's window then.
-function signIn(prompt) {
+function signIn(prompt, extra) {
   if (!initGis()) return Promise.reject(new Error("Google sign-in hasn't loaded yet. Try again in a moment."));
-  return new Promise((res, rej) => { pend = { res, rej }; const u = user(); tc.requestAccessToken({ prompt, login_hint: u && u.email || undefined }); });
+  return new Promise((res, rej) => { pend = { res, rej }; const u = user(), o = { prompt, login_hint: u && u.email || undefined };
+    if (extra) { o.scope = SCOPE + " " + extra; o.include_granted_scopes = true; }
+    tc.requestAccessToken(o); });
 }
 function quietRenew() {
   if (!tok || live(25 * 60000) || Date.now() - lastRenew < 60000) return null;
   lastRenew = Date.now();
-  return signIn("").then(() => { $("renewBox").innerHTML = ""; ahead(); }).catch(() => {});
+  return signIn("").then(() => { $("renewBox").innerHTML = ""; schedSync(500); }).catch(() => {});
 }
 document.addEventListener("click", e => { if (e.target.closest("button,.card,.sp") && !e.target.closest("#si")) quietRenew(); }, true);
 
@@ -341,6 +342,7 @@ function unitsOf(b) {
 function rebuild() {
   if (!scanData) { books = []; byId = new Map(); return; }
   // Apply moves: a file can be put in another book or made its own book.
+  const ed = effective();
   const raw = scanData.books.map(b => Object.assign({}, b, { files: b.files.slice() }));
   const rid = new Map(raw.map(b => [b.id, b]));
   const solo = [];
@@ -402,14 +404,14 @@ function card(b) {
   const p = pos()[b.id], pc = pct(b);
   return `<button class="card" id="c${esc(b.id)}" data-b="${esc(b.id)}" style="--g:${gcol(b.genre)}"><span class="st"></span>${coverImg(b)}<span class="bd">
     <b>${esc(b.title)}</b><span class="meta">${esc(b.author)}${b.year ? " · " + b.year : ""}</span>
-    <span class="tags"><span class="tag">${esc(b.genre)}</span><span class="tag n">${b.units.length > 1 ? b.units.length + " chapters" : "1 track"}</span>${p ? `<span class="tag n">${pc}%</span>` : ""}</span>
+    <span class="tags"><span class="tag">${esc(b.genre)}</span><span class="tag n">${b.units.length > 1 ? b.units.length + " chapters" : "1 track"}</span>${p ? `<span class="tag n">${pc}% heard</span>` : ""}${dlPct(b) === 100 ? `<span class="tag n">On phone</span>` : ""}</span>
     ${p ? `<span class="prog"><i style="width:${pc}%"></i></span>` : ""}</span></button>`;
 }
 function libraryView() {
   const r = shown(), authors = new Set(books.map(b => b.author)), genres = new Set(books.map(b => b.genre));
   $("hd").innerHTML = `${tabs()}<h1>Audiobooks</h1>
     <div class="stats"><div><b>${books.length}</b>books</div><div><b>${authors.size}</b>authors</div><div><b>${genres.size}</b>genres</div>
-    <span class="status" id="status">${esc(status)}</span><button class="btn" id="rf" title="Check Drive for new books">Refresh</button></div>
+    <span class="status" id="status">${esc(status)}</span><button class="btn" id="rf" title="Check Drive for new books">Refresh</button><button class="btn" id="opts">Settings</button></div>
     <div class="shelfwrap"><div class="shelf" aria-label="Bookshelf">${r.length ? r.map((b, i) => `<button class="sp" data-b="${esc(b.id)}" title="${esc(b.title + " — " + b.author)}" style="height:${118 + ((b.title.length * 7 + i * 13) % 58)}px;background:${gcol(b.genre)}">${esc(b.title)}</button>`).join("") : `<span class="empty-shelf">No books match.</span>`}</div></div>
     <div class="plank"></div>`;
   const gc = {}; books.forEach(b => gc[b.genre] = (gc[b.genre] || 0) + 1);
@@ -423,6 +425,7 @@ function libraryView() {
   $("grp").onchange = e => { view.grp = e.target.value; saveView(); libraryView(); };
   $("srt").onchange = e => { view.srt = e.target.value; saveView(); libraryView(); };
   $("rf").onclick = () => refresh(true);
+  $("opts").onclick = () => { view.page = "settings"; render(); scrollTo(0, 0); };
   if (!books.length) { $("main").innerHTML = `<p class="msg">${scanData ? "No audiobooks found in the folder yet." : "Reading the Drive folder…"}</p>`; return; }
   const P = pos(), cont = books.filter(b => P[b.id]).sort((a, b) => P[b.id].at - P[a.id].at).slice(0, 4);
   let h = cont.length && !view.q && !view.g && view.srt !== "recent" ? `<h2>Continue listening</h2><div class="grid">${cont.map(card).join("")}</div>` : "";
@@ -452,28 +455,32 @@ function bookView() {
     <div class="hero" style="--g:${gcol(b.genre)}">${coverImg(b)}<div><h1>${esc(b.title)}</h1><p class="meta">${esc(b.author)}${b.year ? " · " + b.year : ""}</p>
     <div class="tags"><span class="tag">${esc(b.genre)}</span><span class="tag n">${b.units.length > 1 ? b.units.length + " chapters" : "1 track"}</span></div></div></div>`;
   $("main").innerHTML = `<div class="row" style="margin-bottom:14px"><button class="btn pri" id="pl">${playing ? (au.paused ? "Resume" : "Playing") : p ? `Resume ${esc(b.units[cu] ? b.units[cu].label.toLowerCase() : "")} at ${fmt(p.t - (b.units[cu] ? b.units[cu].s : 0))}` : "Play from the start"}</button>
-    ${p && !playing ? `<button class="btn" id="rs">Start over</button>` : ""}<button class="btn" id="edit">Edit details</button></div>
+    ${p && !playing ? `<button class="btn" id="rs">Start over</button>` : ""}<button class="btn" id="edit">Edit details</button><button class="btn" id="dl">${pins[b.id] ? (dlPct(b) < 100 ? `Downloading ${dlPct(b)}%` : "Downloaded ✓") : "Download"}</button></div>
+    ${!pins[b.id] && dlPct(b) > 0 ? `<p class="small">${dlPct(b)}% of this book is on the phone (smart download).</p>` : ""}
     ${b.units[0].single ? `<p class="small">This book is one long track with no chapter marks. Use the 30-second skips to move around.</p>` : ""}
     <ol class="chs">${b.units.map((u, i) => `<li><button data-u="${i}" class="${i === cu ? "on" : ""}"><span>${esc(u.label)}</span><span class="z">${u.e != null ? fmt(u.e - u.s) : b.files.length > 1 ? Math.round(b.files[u.f].s / 1048576) + " MB" : ""}</span></button></li>`).join("")}</ol>`;
   $("bk").onclick = () => go(null);
   $("pl").onclick = () => { if (playing) { au.play().catch(() => {}); return; } p ? start(b.id, unitAt(b, p.f, p.t), p.t) : start(b.id, 0); };
   if ($("rs")) $("rs").onclick = () => start(b.id, 0);
   $("edit").onclick = () => editDialog(b);
+  $("dl").onclick = () => { if (pins[b.id]) delete pins[b.id]; else { pins[b.id] = 1; delete skip[b.id]; ls.set("abp.skip", skip); } ls.set("abp.pins", pins); bookView(); schedSync(100);
+    toast(pins[b.id] ? (netOk() ? "Downloading this book." : "Will download when you're on Wi-Fi.") : "Removed from downloads."); };
 }
 // Background updates skip the redraw while someone is typing or editing.
 function softRender() { const a = document.activeElement; if ((a && a.id === "q") || $("dlg").open) return; render(); }
 function render() {
+  if (view.page === "settings") return settingsView();
   if (view.b) return bookView();
   if (view.tab !== "audio") return soonView();
   libraryView();
 }
 function go(id) {
-  view.b = id;
+  view.b = id; view.page = "";
   try { history.replaceState(null, "", id ? "#" + id : location.pathname); } catch (e) {}
   render(); scrollTo(0, 0);
 }
 document.addEventListener("click", e => {
-  const t = e.target.closest("[data-tab]"); if (t) { view.tab = t.dataset.tab; view.b = null; return render(); }
+  const t = e.target.closest("[data-tab]"); if (t) { view.tab = t.dataset.tab; view.b = null; view.page = ""; return render(); }
   const ch = e.target.closest(".chip"); if (ch) { view.g = ch.dataset.g; saveView(); return libraryView(); }
   const sp = e.target.closest(".sp");
   if (sp) { const el = document.getElementById("c" + sp.dataset.b); if (el) { el.scrollIntoView({ behavior: matchMedia("(prefers-reduced-motion:reduce)").matches ? "auto" : "smooth", block: "center" }); el.classList.remove("flash"); void el.offsetWidth; el.classList.add("flash"); } return; }
@@ -481,34 +488,217 @@ document.addEventListener("click", e => {
   const u = e.target.closest(".chs button"); if (u && view.b) return start(view.b, +u.dataset.u);
 });
 
-/* ---- Corrections, kept on this phone ---- */
+/* ---- Corrections ----
+   Fixes made on the folder owner's phone are kept in a small file the app makes in the Audiobooks
+   folder (library-corrections.json). Writing it needs Google's "files this app created" permission,
+   asked for only on the first save. Everyone the folder is shared with reads the fixes with the
+   read-only access they already have. Fixes made by anyone else stay on their own phone. */
 function editDialog(b) {
   const d = $("dlg"), others = books.filter(x => x.id !== b.id).sort((x, y) => coll.compare(x.title, y.title));
   const genres = [...new Set(books.map(x => x.genre).concat(Object.keys(G)))].sort();
+  const E = effective();
   d.innerHTML = `<form class="dlg" method="dialog" id="ef"><h3>Edit details</h3>
     <label>Title<input type="text" id="eT" value="${esc(b.title)}"></label>
     <label>Author<input type="text" id="eA" value="${esc(b.author)}"></label>
     <label>Genre<input type="text" id="eG" value="${esc(b.genre)}" list="gl"><datalist id="gl">${genres.map(g => `<option value="${esc(g)}">`).join("")}</datalist></label>
     <h3 style="font-size:17px;margin-top:6px">Files in this book</h3>
     <ul class="files">${b.files.map(f => `<li><span>${esc(f.n)}</span><select data-f="${esc(f.id)}" aria-label="Book for ${esc(f.n)}"><option value="">Keep in this book</option><option value="solo">Make it its own book</option>${others.map(o => `<option value="${esc(o.id)}">Move to: ${esc(o.title)} (${esc(o.author)})</option>`).join("")}</select></li>`).join("")}</ul>
-    <p class="small">Changes are saved on this phone only. Drive stays untouched.</p>
-    <div class="row"><button class="btn pri" value="save">Save</button><button class="btn" value="cancel" formnovalidate>Cancel</button>${b.edited || b.files.some(f => ed.mv[f.id]) || b.raw.solo ? `<button class="btn" value="reset" type="submit">Reset to automatic</button>` : ""}</div></form>`;
+    <p class="small">${corr.canWrite ? "Fixes are saved to the shared list in your Drive folder, so everyone with the folder sees them. Your audio files are never changed." : "Fixes are saved on this phone only. The folder owner's fixes reach everyone."}</p>
+    <div class="row"><button class="btn pri" value="save">Save</button><button class="btn" value="cancel" formnovalidate>Cancel</button>${E.b[b.id] || b.files.some(f => E.mv[f.id]) || b.raw.solo ? `<button class="btn" value="reset" type="submit">Reset to automatic</button>` : ""}</div></form>`;
   $("ef").onsubmit = e => {
     const v = e.submitter && e.submitter.value;
-    if (v === "save") {
-      const o = { title: $("eT").value.trim(), author: $("eA").value.trim(), genre: $("eG").value.trim() };
-      const changed = o.title !== b.title || o.author !== b.author || o.genre !== b.genre;
-      if (changed) ed.b[b.id] = Object.assign({}, ed.b[b.id], o);
-      d.querySelectorAll("select[data-f]").forEach(s => { if (s.value) ed.mv[s.dataset.f] = s.value; });
-    } else if (v === "reset") {
-      delete ed.b[b.id];
-      b.files.forEach(f => delete ed.mv[f.id]);
-    } else return;
-    ls.set("abp.edit", ed); rebuild();
+    if (v !== "save" && v !== "reset") return;
+    const o = { title: $("eT").value.trim(), author: $("eA").value.trim(), genre: $("eG").value.trim() };
+    const moves = [...d.querySelectorAll("select[data-f]")].filter(s => s.value).map(s => [s.dataset.f, s.value]);
+    const mutate = t => {
+      if (v === "save") {
+        if (o.title !== b.title || o.author !== b.author || o.genre !== b.genre) t.b[b.id] = Object.assign({}, t.b[b.id], o);
+        moves.forEach(([f, to]) => { t.mv[f] = to; });
+      } else { delete t.b[b.id]; b.files.forEach(f => delete t.mv[f.id]); }
+    };
+    if (corr.canWrite) {
+      mutate(shared); ls.set("abp.shared", shared);
+      // A local copy would hide the shared one: clear this book from the phone-only list.
+      delete ed.b[b.id]; b.files.forEach(f => delete ed.mv[f.id]); moves.forEach(([f]) => delete ed.mv[f]); ls.set("abp.edit", ed);
+      ls.set("abp.corrDirty", true);
+      const put = () => writeCorrections().then(() => toast("Saved to the shared list.")).catch(() => toast("Saved on this phone. It will be shared next time you're online."));
+      // Asking for the write permission has to happen right here, in the tap.
+      if (hasFileScope() && live()) put();
+      else signIn("", FILE_SCOPE).then(() => hasFileScope() ? put() : toast("Saved on this phone only: the app wasn't allowed to save its file in Drive.")).catch(() => toast("Saved on this phone. Sharing needs your OK to let the app save its own file in Drive."));
+    } else { mutate(ed); ls.set("abp.edit", ed); toast("Saved on this phone."); }
+    rebuild();
     if (!byId.has(b.id)) view.b = null;
-    render();
+    render(); schedSync(1000);
   };
   d.showModal();
+}
+const FILE_SCOPE = "https://www.googleapis.com/auth/drive.file";
+const CORR_NAME = "library-corrections.json";
+let shared = ls.get("abp.shared", { b: {}, mv: {} });
+let corr = ls.get("abp.corr", { id: null, canWrite: false });
+const hasFileScope = () => !!(tok && tok.sc && tok.sc.indexOf(FILE_SCOPE) >= 0);
+function effective() { return { b: Object.assign({}, shared.b, ed.b), mv: Object.assign({}, shared.mv, ed.mv) }; }
+async function fetchCorrections() {
+  try {
+    const root = await drive("/files/" + ROOT, { fields: "capabilities(canAddChildren)" });
+    corr.canWrite = !!(root.capabilities && root.capabilities.canAddChildren);
+    if (ls.get("abp.corrDirty", false)) {
+      if (corr.canWrite && hasFileScope()) await writeCorrections().catch(() => {});
+    } else {
+      const j = await drive("/files", { q: `'${ROOT}' in parents and name='${CORR_NAME}' and trashed=false`, fields: "files(id,modifiedTime)", orderBy: "modifiedTime desc", pageSize: "5" });
+      const f = (j.files || [])[0];
+      if (f) {
+        const r = await fetch(`${API}/files/${encodeURIComponent(f.id)}?alt=media`, { headers: { Authorization: "Bearer " + tok.t } });
+        if (r.ok) { const d = await r.json(); shared = { b: d.b || {}, mv: d.mv || {} }; corr.id = f.id; ls.set("abp.shared", shared); }
+      }
+    }
+    ls.set("abp.corr", corr);
+  } catch (e) {}
+}
+async function writeCorrections() {
+  const body = JSON.stringify({ v: 1, note: "Fixes made in the Library app. Change them in the app.", at: new Date().toISOString(), b: shared.b, mv: shared.mv });
+  const H = { Authorization: "Bearer " + tok.t };
+  if (corr.id) {
+    const r = await fetch(`https://www.googleapis.com/upload/drive/v3/files/${encodeURIComponent(corr.id)}?uploadType=media`, { method: "PATCH", headers: Object.assign({ "Content-Type": "application/json" }, H), body });
+    if (r.ok) { ls.set("abp.corrDirty", false); return; }
+    if (r.status !== 403 && r.status !== 404) throw new Error("HTTP " + r.status);
+  }
+  const bd = "lib" + Date.now().toString(36);
+  const meta = JSON.stringify({ name: CORR_NAME, parents: [ROOT], mimeType: "application/json" });
+  const r = await fetch("https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id", { method: "POST",
+    headers: Object.assign({ "Content-Type": "multipart/related; boundary=" + bd }, H),
+    body: `--${bd}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${meta}\r\n--${bd}\r\nContent-Type: application/json\r\n\r\n${body}\r\n--${bd}--` });
+  if (!r.ok) throw new Error("HTTP " + r.status);
+  corr.id = (await r.json()).id; ls.set("abp.corr", corr); ls.set("abp.corrDirty", false);
+}
+let toastT = 0;
+function toast(m) { const t = $("toast"); t.textContent = m; t.hidden = false; clearTimeout(toastT); toastT = setTimeout(() => { t.hidden = true; }, 4000); }
+
+/* ---- Downloads, like a music app's: smart downloads of books you've started, up to a size you pick,
+   plus books you choose to keep. Over Wi-Fi only unless mobile data is allowed. ---- */
+const GB = 1073741824, BLOCK = 2 * 1024 * 1024;
+const LIMITS = [0.25, 0.5, 1, 2, 3, 5, 8, 12, 16, 24, 32];
+let dl = Object.assign({ smart: true, limit: 2, mobile: false }, ls.get("abp.dl", {}));
+let pins = ls.get("abp.pins", {}), fin = ls.get("abp.fin", {}), skip = ls.get("abp.skip", {});
+const have = new Map(); // fileId -> Set of block numbers on the phone
+let dlMsg = "", dlGen = 0, dlTimer = 0;
+const nb = f => Math.ceil(f.s / BLOCK);
+const blkKey = (id, i) => new URL(`blk/${id}/${i}`, location.href).href;
+const gbText = g => g * 1024 < 1 && g > 0 ? "under 1 MB" : g < 1 ? Math.round(g * 1024) + " MB" : (Math.round(g * 10) / 10) + " GB";
+function netOk() { const c = navigator.connection; if (!navigator.onLine) return false; if (dl.mobile || !c || !c.type) return true; return c.type !== "cellular"; }
+function bookHave(b) { let n = 0; b.files.forEach(f => { const s = have.get(f.id); if (s) s.forEach(k => { n += Math.min(BLOCK, f.s - k * BLOCK); }); }); return n; }
+const dlPct = b => Math.floor(bookHave(b) / b.total * 100);
+function plan() {
+  const P = pos(), out = [];
+  const add = (b, f, k, exempt, why) => { if (b && !out.some(x => x.b === b)) out.push({ b, f, k, exempt, why }); };
+  if (cur && byId.get(cur.b)) {
+    const b = byId.get(cur.b), u = unit(), f = b.files[u.f], bps = au.duration ? f.s / au.duration : 16000;
+    add(b, u.f, Math.floor((au.currentTime || u.s) * bps / BLOCK), true, "Playing now");
+  }
+  Object.keys(pins).forEach(id => add(byId.get(id), 0, 0, true, "Downloaded by you"));
+  if (dl.smart) books.filter(b => P[b.id] && !fin[b.id] && !(skip[b.id] && skip[b.id] >= P[b.id].at) && Date.now() - P[b.id].at < 60 * 864e5)
+    .sort((a, b) => P[b.id].at - P[a.id].at).forEach(b => add(b, Math.min(P[b.id].f || 0, b.files.length - 1), 0, false, "Smart download"));
+  const limit = LIMITS[dl.limit] * GB;
+  let used = 0;
+  const want = [];
+  for (const e of out) {
+    // From where the listener is to the end, then the part already heard.
+    const fs = e.b.files, order = [];
+    for (let i = e.f; i < fs.length; i++) for (let k = i === e.f ? Math.min(e.k, nb(fs[i]) - 1) : 0; k < nb(fs[i]); k++) order.push([fs[i], k]);
+    for (let i = 0; i <= e.f; i++) for (let k = 0; k < (i === e.f ? Math.min(e.k, nb(fs[i])) : nb(fs[i])); k++) order.push([fs[i], k]);
+    e.want = 0;
+    for (const [f, k] of order) {
+      const sz = Math.min(BLOCK, f.s - k * BLOCK);
+      if (!e.exempt && used + sz > limit) break;
+      used += sz; e.want += sz; want.push([f, k]);
+    }
+  }
+  return { entries: out, want, used, limit };
+}
+function schedSync(ms) { clearTimeout(dlTimer); dlTimer = setTimeout(syncDownloads, ms == null ? 1500 : ms); }
+function setDl(m) { dlMsg = m; const el = $("dlMsg"); if (el) el.textContent = m; }
+let lastDraw = 0;
+function drawDl(force) { if (!force && Date.now() - lastDraw < 1500) return; lastDraw = Date.now(); if (view.page === "settings") dlList(); else if (view.b && $("dl")) { const b = byId.get(view.b); if (b && pins[b.id]) $("dl").textContent = dlPct(b) < 100 ? `Downloading ${dlPct(b)}%` : "Downloaded ✓"; } }
+async function syncDownloads() {
+  if (!scanData || !("caches" in window)) return;
+  const my = ++dlGen;
+  const cache = await caches.open("abp-audio");
+  const pl = plan(), wanted = new Map(pl.want.map(([f, k]) => [blkKey(f.id, k), [f, k]]));
+  have.clear();
+  for (const r of await cache.keys()) {
+    if (!wanted.has(r.url)) { await cache.delete(r); continue; }
+    const [f, k] = wanted.get(r.url);
+    if (!have.has(f.id)) have.set(f.id, new Set());
+    have.get(f.id).add(k);
+  }
+  drawDl(true);
+  const todo = [...wanted].filter(([, [f, k]]) => !(have.get(f.id) && have.get(f.id).has(k)));
+  if (!todo.length) { setDl(pl.want.length ? "Downloads are up to date." : "Nothing to download yet."); return; }
+  if (navigator.storage && navigator.storage.persist && !ls.get("abp.persistAsked", false)) { ls.set("abp.persistAsked", true); navigator.storage.persist().then(v => ls.set("abp.persist", v)).catch(() => {}); }
+  let i = 0, done = 0;
+  const worker = async () => {
+    while (i < todo.length) {
+      if (my !== dlGen) return;
+      if (!navigator.onLine) { setDl("Offline. Downloads carry on when you're back online."); return; }
+      if (!netOk()) { setDl("Waiting for Wi-Fi."); return; }
+      if (!live(90000)) { setDl("Waiting for sign-in. Tap any button to renew it."); return; }
+      const [key, [f, k]] = todo[i++];
+      try {
+        const buf = await rangeOf(f.id)(k * BLOCK, Math.min(f.s, (k + 1) * BLOCK) - 1);
+        if (my !== dlGen) return;
+        await cache.put(key, new Response(buf, { headers: { "Content-Type": "application/octet-stream" } }));
+        if (!have.has(f.id)) have.set(f.id, new Set());
+        have.get(f.id).add(k); done++;
+        setDl(`Downloading: ${gbText((pl.used - (todo.length - done) * BLOCK) / GB)} of ${gbText(pl.used / GB)}`); drawDl();
+      } catch (e) { setDl("Downloads paused: " + (/QuotaExceeded/i.test(e.name) ? "the phone is out of space." : "couldn't reach Drive.")); i = todo.length; return; }
+    }
+  };
+  await Promise.all([worker(), worker(), worker()]);
+  if (my === dlGen && done === todo.length) setDl("Downloads are up to date.");
+  drawDl(true);
+}
+addEventListener("online", () => schedSync(500));
+if (navigator.connection && navigator.connection.addEventListener) navigator.connection.addEventListener("change", () => schedSync(500));
+setInterval(() => { if (!document.hidden || !au.paused) schedSync(0); }, 5 * 60000);
+
+function dlList() {
+  const el = $("dlList"); if (!el) return;
+  const pl = plan(), shownB = pl.entries.slice();
+  books.forEach(b => { if (bookHave(b) > 0 && !shownB.some(e => e.b === b)) shownB.push({ b, why: "Leaving the phone", gone: true }); });
+  $("dlUse").textContent = `${gbText(books.reduce((a, b) => a + bookHave(b), 0) / GB)} on this phone. Smart downloads may use up to ${gbText(LIMITS[dl.limit])}; books you download yourself and the one you're playing don't count towards it.`;
+  el.innerHTML = shownB.length ? shownB.map(e => {
+    const pc = dlPct(e.b), wantPc = Math.min(100, Math.round((e.want || 0) / e.b.total * 100));
+    return `<li style="--g:${gcol(e.b.genre)}"><div><b>${esc(e.b.title)}</b><span class="small">${esc(e.why)} · ${gbText(bookHave(e.b) / GB)} of ${gbText(e.b.total / GB)}${!e.gone && wantPc < 100 ? ` · ${wantPc}% fits the limit` : ""}</span>
+      <span class="prog"><i style="width:${pc}%"></i></span></div>${e.why === "Playing now" ? "" : `<button class="btn" data-rm="${esc(e.b.id)}">Remove</button>`}</li>`;
+  }).join("") : `<li class="small">Nothing downloaded yet. Books you start are downloaded here automatically.</li>`;
+}
+function settingsView() {
+  $("bar").hidden = true;
+  $("hd").innerHTML = `<button class="back" id="bk">← Library</button><h1>Settings</h1><p>Downloads and sharing on this phone.</p><div style="height:22px"></div>`;
+  const u = user();
+  $("main").innerHTML = `<h2>Downloads</h2>
+    <label class="tg"><input type="checkbox" id="oSmart" ${dl.smart ? "checked" : ""}><span><b>Smart downloads</b><small>Keeps the books you've started on this phone, most recent first, so replays and resumes don't use Drive.</small></span></label>
+    <label class="tg col"><span><b>Space for smart downloads: <span id="oLimV">${gbText(LIMITS[dl.limit])}</span></b></span><input type="range" id="oLim" min="0" max="${LIMITS.length - 1}" step="1" value="${dl.limit}" aria-label="Space for smart downloads"></label>
+    <label class="tg"><input type="checkbox" id="oMob" ${dl.mobile ? "checked" : ""}><span><b>Download over mobile data</b><small>Off: downloads wait for Wi-Fi. Playing always works.</small></span></label>
+    <p class="small" id="dlMsg">${esc(dlMsg)}</p><p class="small" id="dlUse"></p>
+    <h2>On this phone</h2><ul class="dls" id="dlList"></ul>
+    <h2>Fixes to titles and authors</h2><p class="small">${corr.canWrite ? `Your fixes are saved to a shared list in the Audiobooks folder (${esc(CORR_NAME)}), so everyone you share the folder with sees them.` : "Fixes from the folder owner reach everyone. Your own fixes stay on this phone."} ${Object.keys(shared.b).length + Object.keys(shared.mv).length} shared, ${Object.keys(ed.b).length + Object.keys(ed.mv).length} on this phone only.</p>
+    <h2>Account</h2><p class="small">Signed in${u && u.email ? " as " + esc(u.email) : ""}. The app can read your Drive${hasFileScope() ? " and save its own fixes file" : ""}; it never changes your audio.</p>
+    <p class="small">Downloads ${ls.get("abp.persist", false) ? "are protected from being cleared when the phone runs low on space." : "may be cleared by the browser if the phone runs very low on space."}</p>`;
+  $("bk").onclick = () => { view.page = ""; render(); };
+  const save = () => { ls.set("abp.dl", dl); schedSync(300); dlList(); };
+  $("oSmart").onchange = e => { dl.smart = e.target.checked; save(); };
+  $("oLim").oninput = e => { dl.limit = +e.target.value; $("oLimV").textContent = gbText(LIMITS[dl.limit]); dlList(); };
+  $("oLim").onchange = save;
+  $("oMob").onchange = e => { dl.mobile = e.target.checked; save(); };
+  $("dlList").onclick = e => {
+    const r = e.target.closest("[data-rm]"); if (!r) return;
+    const id = r.dataset.rm, P = pos();
+    delete pins[id]; ls.set("abp.pins", pins);
+    if (P[id]) { skip[id] = P[id].at; ls.set("abp.skip", skip); }
+    schedSync(0); setTimeout(dlList, 300);
+  };
+  dlList();
 }
 
 /* ================= Player ================= */
@@ -538,6 +728,7 @@ function start(bid, ui, tFile) {
   $("deck").hidden = false; $("renewBox").innerHTML = "";
   if (!swOk) { $("nowB").textContent = b.title; $("nowC").textContent = "This browser can't stream from Drive here. Try Chrome, or reload the page once."; return; }
   cur = { b: bid, u: ui };
+  if (fin[bid]) { delete fin[bid]; ls.set("abp.fin", fin); }
   au.playbackRate = +$("spd").value;
   if (au.dataset.file !== f.id) {
     au.dataset.file = f.id; au.src = src(f);
@@ -555,22 +746,6 @@ function savePos(force, t) {
   P[cur.b] = { f: u.f, t: t != null ? t : au.currentTime || 0, d: au.duration || 0, at: Date.now() };
   ls.set("abp.pos", P);
 }
-// Download the next stretch of audio while signed in, so a locked phone keeps playing past the hour.
-let aheadAt = 0;
-function ahead() {
-  if (!cur || !live(120000) || !navigator.serviceWorker || !navigator.serviceWorker.controller) return;
-  aheadAt = Date.now();
-  const b = byId.get(cur.b), u = unit(), f0 = b.files[u.f];
-  const bps = au.duration ? f0.s / au.duration : 16000;
-  let left = AHEAD_MIN * 60 * bps, list = [];
-  let from = Math.max(0, Math.floor((au.currentTime || 0) * bps));
-  for (let i = u.f; i < b.files.length && left > 0; i++) {
-    const f = b.files[i], to = Math.min(f.s - 1, from + left);
-    list.push({ id: f.id, size: f.s, from, to });
-    left -= to - from + 1; from = 0;
-  }
-  navigator.serviceWorker.controller.postMessage({ ahead: list, keep: b.files.map(f => f.id) });
-}
 au.addEventListener("timeupdate", () => {
   const u = unit(); if (!u) return;
   if (u.e != null && au.currentTime >= u.e - 0.05) {
@@ -582,7 +757,6 @@ au.addEventListener("timeupdate", () => {
   if (!dragging && dur > 0) $("seek").value = Math.round(rel / dur * 1000);
   $("tCur").textContent = fmt(rel); $("tDur").textContent = fmt(dur);
   if (Date.now() - (au._saved || 0) > 5000) { au._saved = Date.now(); savePos(); }
-  if (Date.now() - aheadAt > 5 * 60000) ahead();
   if (sleepAt && Date.now() >= sleepAt) { au.pause(); sleepAt = 0; $("slp").value = "0"; }
   sleepLabel();
   if ("mediaSession" in navigator && navigator.mediaSession.setPositionState && dur > 0 && isFinite(dur)) {
@@ -594,7 +768,12 @@ au.addEventListener("ended", () => {
   const b = byId.get(cur.b);
   if (sleepEnd) { sleepEnd = false; $("slp").value = "0"; sleepLabel(); if (cur.u + 1 < b.units.length) { const nu = cur.u + 1, f = b.files[b.units[nu].f]; cur.u = nu; au.dataset.file = f.id; au.src = src(f); savePos(true, 0); labels(); } return; }
   if (cur.u + 1 < b.units.length) step(1);
-  else { const P = pos(); delete P[cur.b]; ls.set("abp.pos", P); $("nowC").textContent = "Finished"; }
+  else {
+    // Finished: forget the place and let the book's downloads go.
+    const P = pos(); delete P[cur.b]; ls.set("abp.pos", P);
+    fin[cur.b] = Date.now(); delete pins[cur.b]; ls.set("abp.fin", fin); ls.set("abp.pins", pins);
+    $("nowC").textContent = "Finished"; cur = null; schedSync(1000);
+  }
 });
 const ppIcon = () => {
   $("ppI").innerHTML = au.paused ? '<path d="M8 5v14l11-7z"/>' : '<path d="M6 5h4v14H6zm8 0h4v14h-4z"/>';
@@ -603,7 +782,7 @@ const ppIcon = () => {
   if (view.b && cur && view.b === cur.b && $("pl")) $("pl").textContent = au.paused ? "Resume" : "Playing";
 };
 au.addEventListener("play", ppIcon);
-au.addEventListener("playing", () => { if (Date.now() - aheadAt > 30000) ahead(); });
+au.addEventListener("playing", () => schedSync(2000));
 au.addEventListener("pause", () => { ppIcon(); savePos(); });
 au.addEventListener("error", () => {
   if (!cur || !au.getAttribute("src")) return;
@@ -612,10 +791,10 @@ au.addEventListener("error", () => {
   $("renew").onclick = () => signIn("").then(() => { au.dataset.file = ""; start(at.b, at.u, at.t); }).catch(e => { $("renewBox").textContent = e.message; });
 });
 const playPause = () => { if (!cur) return; au.paused ? au.play().catch(() => {}) : au.pause(); };
-const skip = s => { const u = unit(); if (!u) return; const end = u.e != null ? u.e : (au.duration || 1e9); au.currentTime = Math.max(0, Math.min(end - 0.2, au.currentTime + s)); };
+const skipBy = s => { const u = unit(); if (!u) return; const end = u.e != null ? u.e : (au.duration || 1e9); au.currentTime = Math.max(0, Math.min(end - 0.2, au.currentTime + s)); };
 $("pp").onclick = playPause;
-$("rew").onclick = () => skip(-30);
-$("fwd").onclick = () => skip(30);
+$("rew").onclick = () => skipBy(-30);
+$("fwd").onclick = () => skipBy(30);
 $("prev").onclick = () => { const u = unit(); if (!u) return; au.currentTime - u.s > 5 ? (au.currentTime = u.s) : step(-1); };
 $("next").onclick = () => step(1);
 $("nowT").onclick = () => cur && go(cur.b);
@@ -629,7 +808,7 @@ $("slp").onchange = e => { const v = +e.target.value; sleepEnd = v === -1; sleep
 if ("mediaSession" in navigator) {
   const m = navigator.mediaSession;
   [["play", () => au.play().catch(() => {})], ["pause", () => au.pause()], ["stop", () => au.pause()],
-   ["seekbackward", () => skip(-30)], ["seekforward", () => skip(30)], ["previoustrack", () => $("prev").click()], ["nexttrack", () => step(1)],
+   ["seekbackward", () => skipBy(-30)], ["seekforward", () => skipBy(30)], ["previoustrack", () => $("prev").click()], ["nexttrack", () => step(1)],
    ["seekto", d => { const u = unit(); if (u && d.seekTime != null) au.currentTime = u.s + d.seekTime; }]]
     .forEach(([a, f]) => { try { m.setActionHandler(a, f); } catch (e) {} });
 }
@@ -648,17 +827,19 @@ let scanning = false;
 async function refresh(force) {
   if (!live()) {
     if (!scanData) return signInView("");
-    rebuild(); render(); return;
+    rebuild(); render(); schedSync(1000); return;
   }
   await shareTok(); await swReady;
   if (!user()) drive("/about", { fields: "user(emailAddress)" }).then(j => ls.set("abp.user", { email: j.user.emailAddress })).catch(() => {});
-  rebuild(); render();
+  if (scanData) fetchCorrections().then(() => { rebuild(); softRender(); });
+  rebuild(); render(); schedSync(2000);
   const stale = !scanData || Date.now() - scanData.at > RESCAN_H * 3600e3;
   if ((force || stale) && !scanning) {
     scanning = true;
     try {
       scanData = await scan(setStatus);
       ls.set("abp.scan", scanData); setStatus(""); rebuild(); softRender();
+      await fetchCorrections(); rebuild(); softRender();
     } catch (e) {
       setStatus("");
       if (e.code === 401) { tok = null; ls.set("abp.tok", null); scanning = false; return signInView("Your sign-in ran out. Sign in again."); }
@@ -669,7 +850,7 @@ async function refresh(force) {
     }
     scanning = false;
   }
-  lookupAll();
+  lookupAll(); schedSync(1000);
 }
 try { localStorage.removeItem("abp.lib"); } catch (e) {}
 const h = location.hash.slice(1);

@@ -9,8 +9,9 @@ audiobooks from a private Google Drive folder; movies, shows, comics and ebooks 
 - **Auto-sort:** every audio file under the Audiobooks folder is matched to a book from its tags (ID3 / MP4), its file name and the folders around it. Loose separate books in one folder become separate books. Disc folders (CD 1, Part 2) join their parent. An online lookup (Open Library, then Google Books) fixes the author and title (folder "J martin" shows as George R. R. Martin), and adds a genre and a cover.
 - **Chapters:** a book of many files has one chapter per file, named Chapter 1, 2… A single-file book uses its embedded chapter marks (M4B chapter track or Nero chapters, MP3 CHAP frames); with none it is one track with 30-second skips.
 - **Covers:** an image in the book's Drive folder first (EmbeddedCover.jpg, cover.jpg, or one named like the audio file), otherwise Open Library or Google Books.
-- **Playing:** resume per book, speed, sleep timer, lock-screen and headphone controls. About 100 minutes ahead is downloaded while signed in, so a locked phone keeps playing past the hour.
-- **Corrections:** title, author, genre and which book a file belongs to can be changed in the app. They are saved on that phone only; Drive is never changed.
+- **Playing:** resume per book, speed, sleep timer, lock-screen and headphone controls. Audio streams from Drive in 2 MB blocks; blocks on the phone are played from there.
+- **Downloads (Settings):** smart downloads keep the books you've started, most recent first, up to a size you set with a slider (1 GB to start). A Download button keeps a chosen book. The book playing and chosen books don't count towards the limit. Wi-Fi only unless mobile data is switched on; finished books leave the phone; the app asks the browser for persistent storage.
+- **Corrections:** title, author, genre and which book a file belongs to can be changed in the app. The folder owner's fixes go to `library-corrections.json` in the Audiobooks folder, written with the `drive.file` permission (asked for on the first save only), so everyone the folder is shared with sees them. Other people's fixes stay on their own phone. Audio files are never changed.
 
 ## Files
 
@@ -22,6 +23,6 @@ audiobooks from a private Google Drive folder; movies, shows, comics and ebooks 
 
 ## Setup
 
-1. Google Cloud: enable the Google Drive API; OAuth consent screen (External, Testing) with each listener as a test user; a Web application client with `https://nickprocenko.github.io` as an authorized JavaScript origin.
+1. Google Cloud: enable the Google Drive API; OAuth consent screen (External, Testing) with each listener as a test user, and the scopes `drive.readonly` and `drive.file` under Data Access; a Web application client with `https://nickprocenko.github.io` as an authorized JavaScript origin.
 2. Share the Drive folder with the same people as Viewer.
 3. GitHub Pages: deploy from `main`, root folder.

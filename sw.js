@@ -1,10 +1,11 @@
 /* Media library service worker.
-   - stream/<fileId>?sz=<bytes>&mt=<mime>: audio for the <audio> element. Fetched from the Drive API
-     in 2 MB blocks with the signed-in person's token, and kept in a cache, so a chapter that was
-     downloaded ahead keeps playing with the phone locked even after the hour-long sign-in runs out.
+   - stream/<fileId>?sz=<bytes>&mt=<mime>: audio for the <audio> element, played from the phone's
+     downloads (2 MB blocks the app keeps in the "abp-audio" cache). A block that isn't on the phone
+     is fetched from the Drive API with the signed-in person's token and kept; the app decides which
+     blocks stay (smart downloads up to the size limit, books kept on purpose, the book playing).
    - img/<fileId>?mt=<mime>: cover images from Drive, cached for good.
    - The app's own files: network first, cache when offline, so the app opens without a connection. */
-const VERSION = "v2";
+const VERSION = "v3";
 const API = "https://www.googleapis.com/drive/v3/files/";
 const BLOCK = 2 * 1024 * 1024;
 const SHELL = ["./", "index.html", "app.js", "meta.js", "manifest.webmanifest", "icon-192.png", "icon-512.png"];
@@ -108,33 +109,4 @@ self.addEventListener("fetch", e => {
   if (u.pathname.startsWith(scope + "stream/")) return e.respondWith(stream(e.request, u, scope + "stream/"));
   if (u.pathname.startsWith(scope + "img/")) return e.respondWith(image(u, scope + "img/"));
   if (e.request.method === "GET") e.respondWith(shell(e.request));
-});
-
-/* Messages from the page:
-   {ahead:[{id,size,from,to}], keep:[fileIds]} downloads blocks ahead of the listener and
-   drops cached audio of files that are no longer kept. Replies {ahead:{done,total,failed}}. */
-let aheadRun = 0;
-self.addEventListener("message", e => {
-  const d = e.data || {};
-  if (!d.ahead) return;
-  const run = ++aheadRun, src = e.source;
-  e.waitUntil((async () => {
-    const cache = await caches.open("abp-audio");
-    if (d.keep) {
-      const keep = new Set(d.keep);
-      for (const k of await cache.keys()) {
-        const id = new URL(k.url).pathname.split("/").slice(-2)[0];
-        if (!keep.has(id)) await cache.delete(k);
-      }
-    }
-    const jobs = [];
-    for (const f of d.ahead) for (let i = Math.floor(f.from / BLOCK); i * BLOCK <= Math.min(f.to, f.size - 1); i++) jobs.push([f.id, f.size, i]);
-    let done = 0, failed = 0;
-    for (const [id, size, i] of jobs) {
-      if (run !== aheadRun) return;
-      const r = await getBlock(id, size, i);
-      if (r.status === 200) done++; else { failed++; if (r.status === 401) break; }
-    }
-    if (src) src.postMessage({ ahead: { done, total: jobs.length, failed } });
-  })());
 });
