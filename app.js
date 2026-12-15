@@ -11,6 +11,7 @@ const SOURCES = [
 const ROOT = SOURCES[0].root;
 const BOOKS_KEY = ""; // optional Google Books API key, for when the free lookup quota runs out
 const RESCAN_H = 6;
+const SCAN_V = 2; // bump when a scan learns something new about books (2: series, date added)
 
 const SCOPE = "https://www.googleapis.com/auth/drive.readonly";
 const API = "https://www.googleapis.com/drive/v3";
@@ -105,7 +106,7 @@ async function drive(path, params) {
 async function children(id) {
   let out = [], pt = "";
   do {
-    const p = { q: `'${id}' in parents and trashed=false`, fields: "nextPageToken,files(id,name,mimeType,size,modifiedTime)", pageSize: "1000" };
+    const p = { q: `'${id}' in parents and trashed=false`, fields: "nextPageToken,files(id,name,mimeType,size,modifiedTime,createdTime)", pageSize: "1000" };
     if (pt) p.pageToken = pt;
     const j = await drive("/files", p);
     out = out.concat(j.files || []); pt = j.nextPageToken || "";
@@ -162,6 +163,29 @@ function fromText(text, hints) {
   rest.sort((a, b) => b.length - a.length);
   return { title: rest[0] || "", author };
 }
+
+// Series: "Title (Series, Book 1)", "Series Book 1 - Title", tags like "Series #1".
+const SER_IN = /\s*[(\[]([^()\[\]]*?[a-z][^()\[\]]*?),?\s+(?:book|bk\.?|vol\.?|volume|part|#)\s*(\d+(?:\.\d+)?)[)\]]\s*$/i;
+const SER_LEAD = /^(.*?[a-z].*?),?\s+(?:book|bk\.?|vol\.?|volume|#)\s*(\d+(?:\.\d+)?)\s*[-:–]\s*(.+)$/i;
+const SER_TAG = /^(.*?[a-z].*?),?\s*(?:book|bk\.?|vol\.?|volume|#)?\s*(\d+(?:\.\d+)?)$/i;
+const serName = s => s.replace(/^[\s\-–:,(\[]+|[\s\-–:,]+$/g, "");
+function seriesInTitle(title) {
+  let m = SER_IN.exec(title);
+  if (m) return { title: title.slice(0, m.index).trim(), series: serName(m[1]), num: +m[2] };
+  m = SER_LEAD.exec(title);
+  if (m) return { title: m[3].trim(), series: serName(m[1]), num: +m[2] };
+  return null;
+}
+function seriesOfTags(t) {
+  if (t.series) {
+    const m = SER_TAG.exec(t.series.trim()), n = parseFloat(String(t.seriesPart || "").replace(/^\D+/, ""));
+    return m && !t.seriesPart ? { series: m[1].trim(), num: +m[2] } : { series: t.series.trim(), num: isFinite(n) ? n : 0 };
+  }
+  // Grouping is used for many things; only trust it when it carries a book number.
+  const m = t.grouping && SER_TAG.exec(t.grouping.trim());
+  return m && /\b(book|bk|vol|volume)\b|#/i.test(t.grouping) ? { series: serName(m[1]), num: +m[2] } : null;
+}
+const LEAD_NUM = /^\s*(?:book|bk\.?|vol\.?|volume|#)?\s*(\d+(?:\.\d+)?)(?!\d*\s*(?:st|nd|rd|th)\b)/i;
 
 async function scan(progress, partial) {
   // 1. Walk the folder tree.
@@ -253,23 +277,36 @@ async function scan(progress, partial) {
     const pat = alone && FOLDER_PAT.exec(fo.name);
     const top = fo.path[0] || "";
     const hints = [t.albumArtist, t.artist, t.composer, pat && pat[2], top].filter(Boolean);
-    const named = fromText(c.text || stem(c.files[0].name), hints.concat(fo.name));
+    const text = c.text || stem(c.files[0].name);
+    // A book folder named after the book ("03 The Hero of Ages") is not a hint for the author.
+    const named = fromText(text, hints.concat(alone && sim(fo.name, text) >= 0.5 ? [] : [fo.name]));
     let title = t.album || (c.files.length === 1 && t.title) || (pat && pat[1]) || named.title || (alone && c.folder !== ROOT ? fo.name : "") || stem(c.files[0].name);
     title = String(title).replace(/\s*\((unabridged|abridged)\)\s*$/i, "").trim();
+    let ser = seriesOfTags(t);
+    const inT = seriesInTitle(title);
+    if (inT) { title = inT.title || title; if (!ser) ser = inT; }
     const author = t.albumArtist || t.artist || (pat && pat[2]) || named.author || (top && top !== fo.name ? top : alone && c.folder !== ROOT && fo.path.length === 1 ? fo.name : "") || "";
     const year = (String(t.year || "").match(/\d{4}/) || [])[0] || (pat && pat[3]) || "";
+    if (!ser && alone) ser = seriesInTitle(fo.name);
+    // Author/Series/01 Book: a numbered book folder next to other book folders, under a folder that isn't the author.
+    const up = alone && fo.parent && fo.parent !== ROOT && folders.get(fo.parent), ln = LEAD_NUM.exec(fo.name);
+    if (!ser && up && ln && !DISC.test(fo.name) && !(author && (sim(up.name, author) >= 0.5 || lastName(up.name) === lastName(author)))
+      && merged.filter(x => x.folder !== c.folder && (folders.get(x.folder) || {}).parent === fo.parent).length >= 1) {
+      ser = { series: up.name, num: +ln[1] };
+      if (title === fo.name) title = fo.name.slice(ln[0].length).replace(/^\s*[-.):_–]?\s*/, "") || title;
+    }
     const key = norm(title) + "|" + lastName(author);
     const imgs = images.filter(im => im.bf === c.folder);
     const cover = pickCover(imgs, title, c.files, alone);
     if (books.has(key)) { const b = books.get(key); b.files.push(...c.files.map(slim)); if (!b.cover && cover) b.cover = cover; continue; }
     books.set(key, { id: "b" + hash(key), key, title, author, hints: [...new Set(hints.concat(fo.name ? [fo.name] : []))].slice(0, 6), year, tagGenre: t.genre || "",
-      folder: c.folder, files: c.files.map(slim), cover });
+      folder: c.folder, files: c.files.map(slim), cover, series: ser ? ser.series : "", num: ser ? ser.num || 0 : 0 });
   }
   const list = [...books.values()];
   list.forEach(b => b.files.sort((x, y) => coll.compare(x.p + "/" + x.n, y.p + "/" + y.n)));
-  return { at: 0, books: list };
+  return { at: 0, v: SCAN_V, books: list };
   }
-  function slim(f) { const m = tagCache[f.id] || {}; return { id: f.id, n: f.name, s: +f.size || 0, mt: mimeOf(f), p: (folders.get(f.parent) || {}).name || "", ch: m.ch || [], mp4: MediaMeta.isMp4(f) }; }
+  function slim(f) { const m = tagCache[f.id] || {}; return { id: f.id, n: f.name, s: +f.size || 0, c: Date.parse(f.createdTime || f.modifiedTime) || 0, mt: mimeOf(f), p: (folders.get(f.parent) || {}).name || "", ch: m.ch || [], mp4: MediaMeta.isMp4(f) }; }
 }
 function pickCover(imgs, title, files, alone) {
   if (!imgs.length) return null;
@@ -385,12 +422,16 @@ function rebuild() {
     b.files.sort((x, y) => coll.compare(x.p + "/" + x.n, y.p + "/" + y.n));
     const L = (!b.solo && look[b.key] && !look[b.key].none) ? look[b.key] : {};
     const E = ed.b[b.id] || {};
-    const title = E.title || L.title || b.title;
+    let title = E.title || L.title || b.title, series = E.series != null ? E.series : b.series || "", num = E.num != null ? +E.num || 0 : b.num || 0;
+    const inT = !E.title && seriesInTitle(title);
+    if (inT && inT.title) { title = inT.title; if (!series && E.series == null) { series = inT.series; num = inT.num; } }
+    const cs = b.files.map(f => f.c || 0).filter(Boolean);
     const sd = seed.get(norm(title)) || seed.get(norm(b.title)) || {};
     const tagG = /^(audio ?book|speech|spoken|other|books?|\(\d+\))$/i.test(b.tagGenre) ? "" : b.tagGenre;
     const o = { id: b.id, key: b.key, raw: b, files: b.files, title, author: E.author || L.author || b.author || "Unknown author",
       genre: E.genre || sd.genre || L.genre || tagG || "Unsorted", year: +(sd.year || L.year || b.year) || 0,
-      cover: b.cover ? `img/${encodeURIComponent(b.cover.id)}?mt=${encodeURIComponent(b.cover.mt)}` : (L.cover || ""), edited: !!ed.b[b.id] };
+      cover: b.cover ? `img/${encodeURIComponent(b.cover.id)}?mt=${encodeURIComponent(b.cover.mt)}` : (L.cover || ""), edited: !!ed.b[b.id],
+      series, num, added: cs.length ? Math.min(...cs) : 0 };
     o.units = unitsOf(o);
     o.total = o.files.reduce((a, f) => a + f.s, 0) || 1;
     // Carry over a place saved by the earlier version of the player (keyed by folder).
@@ -406,8 +447,13 @@ function pct(b) {
 }
 
 /* ================= Views ================= */
-let view = { tab: "audio", b: null, q: "", g: "", grp: "author", srt: "title" };
+let view = { tab: "audio", b: null, q: "", g: "", grp: "author", srt: "az" };
 Object.assign(view, ls.get("abp.view", {}), { b: null });
+// Group by sets the shelves; sort by orders books on each shelf.
+const GROUPS = [["genre", "Genre"], ["year", "Release date"], ["author", "Author"], ["series", "Series"], ["status", "Status"], ["none", "None"]];
+const SORTS = [["az", "Title A to Z"], ["za", "Title Z to A"], ["recent", "Recently played"], ["added", "Recently added"]];
+if (!GROUPS.some(g => g[0] === view.grp)) view.grp = "author";
+if (!SORTS.some(x => x[0] === view.srt)) view.srt = "az";
 const saveView = () => ls.set("abp.view", { q: view.q, g: view.g, grp: view.grp, srt: view.srt });
 let status = "";
 function setStatus(s) { status = s; const el = $("status"); if (el) el.textContent = s; }
@@ -418,9 +464,44 @@ function tabs() {
 function shown() {
   const q = view.q.trim().toLowerCase();
   let r = books.filter(b => (!view.g || b.genre === view.g) && (!q || (b.title + " " + b.author + " " + b.genre).toLowerCase().includes(q)));
-  const P = pos();
-  const k = { title: b => b.title.replace(/^(the|a|an) /i, ""), author: b => lastName(b.author) + " " + b.title, recent: b => -(P[b.id] ? P[b.id].at : 0) }[view.srt];
-  return r.sort((x, y) => { const a = k(x), c = k(y); return typeof a === "number" ? a - c || coll.compare(x.title, y.title) : coll.compare(a, c); });
+  return r.sort(sorter());
+}
+const sortTitle = t => String(t || "").trim().replace(/^(the|a|an)\s+(?=\S)/i, "");
+function sorter() {
+  const P = pos(), az = (x, y) => coll.compare(sortTitle(x.title), sortTitle(y.title)) || coll.compare(x.author, y.author);
+  return {
+    az, za: (x, y) => az(y, x),
+    // Books never played keep A to Z order after the played ones.
+    recent: (x, y) => ((P[y.id] || {}).at || 0) - ((P[x.id] || {}).at || 0) || az(x, y),
+    added: (x, y) => (y.added || 0) - (x.added || 0) || az(x, y)
+  }[view.srt] || az;
+}
+function statusOf(b) { const P = pos(); return fin[b.id] ? "Finished" : P[b.id] ? "In progress" : "Not started"; }
+// Shelves for the chosen grouping, in shelf order, each already sorted.
+function shelves(r) {
+  if (view.grp === "none") return [{ name: "All books", books: r }];
+  const key = {
+    genre: b => b.genre, author: b => b.author, status: statusOf,
+    year: b => b.year ? `${Math.floor(b.year / 10) * 10}s` : "Unknown date",
+    series: b => b.series || ""
+  }[view.grp];
+  const m = new Map(); r.forEach(b => { const k = key(b); if (!m.has(k)) m.set(k, []); m.get(k).push(b); });
+  const last = { year: "Unknown date", series: "", author: "Unknown author", genre: "Unsorted" }[view.grp];
+  const ST = ["In progress", "Not started", "Finished"];
+  const order = {
+    genre: (a, b) => m.get(b).length - m.get(a).length || a.localeCompare(b),
+    author: (a, b) => coll.compare(lastName(a), lastName(b)) || coll.compare(a, b),
+    year: (a, b) => coll.compare(b, a),
+    series: (a, b) => coll.compare(sortTitle(a), sortTitle(b)),
+    status: (a, b) => ST.indexOf(a) - ST.indexOf(b)
+  }[view.grp];
+  const ks = [...m.keys()].sort((a, b) => (a === last) - (b === last) || order(a, b));
+  return ks.map(k => {
+    let bs = m.get(k);
+    // A series shelf reads in series order; books without a number go after, in the chosen order.
+    if (view.grp === "series" && k) { const s = sorter(); bs = bs.slice().sort((x, y) => (x.num || 1e9) - (y.num || 1e9) || s(x, y)); }
+    return { name: view.grp === "series" && !k ? "Not in a series" : k, books: bs };
+  });
 }
 function coverImg(b, cls) {
   return b.cover ? `<img class="${cls || "cv"}" src="${esc(b.cover)}" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.replaceWith(Object.assign(document.createElement('span'),{className:this.className}))">` : `<span class="${cls || "cv"}"></span>`;
@@ -429,7 +510,7 @@ function card(b) {
   const p = pos()[b.id], pc = pct(b);
   return `<button class="card" id="c${esc(b.id)}" data-b="${esc(b.id)}" style="--g:${gcol(b.genre)}"><span class="st"></span>${coverImg(b)}<span class="bd">
     <b>${esc(b.title)}</b><span class="meta">${esc(b.author)}${b.year ? " · " + b.year : ""}</span>
-    <span class="tags"><span class="tag">${esc(b.genre)}</span><span class="tag n">${b.units.length > 1 ? b.units.length + " chapters" : "1 track"}</span>${p ? `<span class="tag n">${pc}% heard</span>` : ""}${dlPct(b) === 100 ? `<span class="tag n">On phone</span>` : ""}</span>
+    <span class="tags"><span class="tag">${esc(b.genre)}</span>${b.series ? `<span class="tag n">${esc(b.series)}${b.num ? " #" + b.num : ""}</span>` : ""}<span class="tag n">${b.units.length > 1 ? b.units.length + " chapters" : "1 track"}</span>${p ? `<span class="tag n">${pc}% heard</span>` : ""}${dlPct(b) === 100 ? `<span class="tag n">On phone</span>` : ""}</span>
     ${p ? `<span class="prog"><i style="width:${pc}%"></i></span>` : ""}</span></button>`;
 }
 function libraryView() {
@@ -442,8 +523,8 @@ function libraryView() {
   const gc = {}; books.forEach(b => gc[b.genre] = (gc[b.genre] || 0) + 1);
   $("bar").hidden = false;
   $("bar").innerHTML = `<div class="row"><input type="search" id="q" placeholder="Search title, author or genre" aria-label="Search" value="${esc(view.q)}">
-    <label class="lab">Group <select id="grp"><option value="author">Author</option><option value="genre">Genre</option><option value="none">None</option></select></label>
-    <label class="lab">Sort <select id="srt"><option value="title">Title</option><option value="author">Author</option><option value="recent">Recently played</option></select></label></div>
+    <label class="lab">Group by <select id="grp">${GROUPS.map(([v, t]) => `<option value="${v}">${t}</option>`).join("")}</select></label>
+    <label class="lab">Sort by <select id="srt">${SORTS.map(([v, t]) => `<option value="${v}">${t}</option>`).join("")}</select></label></div>
     <div class="chips" role="group" aria-label="Filter by genre"><button class="chip" data-g="" aria-pressed="${!view.g}">All <small>${books.length}</small></button>${Object.keys(gc).sort((a, b) => gc[b] - gc[a] || a.localeCompare(b)).map(g => `<button class="chip" data-g="${esc(g)}" aria-pressed="${view.g === g}"><i style="background:${gcol(g)}"></i>${esc(g)} <small>${gc[g]}</small></button>`).join("")}</div>`;
   $("grp").value = view.grp; $("srt").value = view.srt;
   $("q").oninput = e => { view.q = e.target.value; saveView(); libraryView(); const q = $("q"); q.focus(); q.setSelectionRange(q.value.length, q.value.length); };
@@ -453,16 +534,9 @@ function libraryView() {
   $("opts").onclick = () => { view.page = "settings"; render(); scrollTo(0, 0); };
   if (!books.length) { $("main").innerHTML = `<p class="msg">${scanData ? "No audiobooks found in the folder yet." : "Reading the Drive folder…"}</p>`; return; }
   const P = pos(), cont = books.filter(b => P[b.id]).sort((a, b) => P[b.id].at - P[a.id].at).slice(0, 4);
-  let h = cont.length && !view.q && !view.g && view.srt !== "recent" ? `<h2>Continue listening</h2><div class="grid">${cont.map(card).join("")}</div>` : "";
+  let h = cont.length && !view.q && !view.g && view.srt !== "recent" && view.grp !== "status" ? `<h2>Continue listening</h2><div class="grid">${cont.map(card).join("")}</div>` : "";
   if (!r.length) h += `<p class="msg">No books match “${esc(view.q)}”${view.g ? " in " + esc(view.g) : ""}.</p>`;
-  else if (view.grp === "none") h += `<h2>All books <small>${r.length}</small></h2><div class="grid">${r.map(card).join("")}</div>`;
-  else {
-    const key = view.grp === "genre" ? b => b.genre : b => b.author;
-    const m = new Map(); r.forEach(b => { const k = key(b); if (!m.has(k)) m.set(k, []); m.get(k).push(b); });
-    let ks = [...m.keys()];
-    ks.sort(view.grp === "genre" ? (a, b) => m.get(b).length - m.get(a).length || a.localeCompare(b) : (a, b) => coll.compare(lastName(a), lastName(b)));
-    h += ks.map(k => `<h2>${view.grp === "genre" ? `<i style="width:12px;height:12px;border-radius:50%;background:${gcol(k)};display:inline-block"></i>` : ""}${esc(k)} <small>${m.get(k).length} ${m.get(k).length > 1 ? "books" : "book"}</small></h2><div class="grid">${m.get(k).map(card).join("")}</div>`).join("");
-  }
+  else h += shelves(r).map(({ name, books: bs }) => `<h2>${view.grp === "genre" ? `<i style="width:12px;height:12px;border-radius:50%;background:${gcol(name)};display:inline-block"></i>` : ""}${esc(name)} <small>${bs.length} ${bs.length > 1 ? "books" : "book"}</small></h2><div class="grid">${bs.map(card).join("")}</div>`).join("");
   $("main").innerHTML = h;
 }
 function soonView() {
@@ -478,7 +552,7 @@ function bookView() {
   $("bar").hidden = true;
   $("hd").innerHTML = `<button class="back" id="bk">← Library</button>
     <div class="hero" style="--g:${gcol(b.genre)}">${coverImg(b)}<div><h1>${esc(b.title)}</h1><p class="meta">${esc(b.author)}${b.year ? " · " + b.year : ""}</p>
-    <div class="tags"><span class="tag">${esc(b.genre)}</span><span class="tag n">${b.units.length > 1 ? b.units.length + " chapters" : "1 track"}</span></div></div></div>`;
+    <div class="tags"><span class="tag">${esc(b.genre)}</span>${b.series ? `<span class="tag n">${esc(b.series)}${b.num ? " #" + b.num : ""}</span>` : ""}<span class="tag n">${b.units.length > 1 ? b.units.length + " chapters" : "1 track"}</span></div></div></div>`;
   $("main").innerHTML = `<div class="row" style="margin-bottom:14px"><button class="btn pri" id="pl">${playing ? (au.paused ? "Resume" : "Playing") : p ? `Resume ${esc(b.units[cu] ? b.units[cu].label.toLowerCase() : "")} at ${fmt(p.t - (b.units[cu] ? b.units[cu].s : 0))}` : "Play from the start"}</button>
     ${p && !playing ? `<button class="btn" id="rs">Start over</button>` : ""}<button class="btn" id="edit">Edit details</button><button class="btn" id="dl">${pins[b.id] ? (dlPct(b) < 100 ? `Downloading ${dlPct(b)}%` : "Downloaded ✓") : "Download"}</button></div>
     ${!pins[b.id] && dlPct(b) > 0 ? `<p class="small">${dlPct(b)}% of this book is on the phone (smart download).</p>` : ""}
@@ -526,6 +600,8 @@ function editDialog(b) {
     <label>Title<input type="text" id="eT" value="${esc(b.title)}"></label>
     <label>Author<input type="text" id="eA" value="${esc(b.author)}"></label>
     <label>Genre<input type="text" id="eG" value="${esc(b.genre)}" list="gl"><datalist id="gl">${genres.map(g => `<option value="${esc(g)}">`).join("")}</datalist></label>
+    <div class="row"><label style="flex:3">Series<input type="text" id="eS" value="${esc(b.series)}" list="sl" placeholder="Not in a series"><datalist id="sl">${[...new Set(books.map(x => x.series).filter(Boolean))].sort().map(x => `<option value="${esc(x)}">`).join("")}</datalist></label>
+    <label style="flex:1">Book no.<input type="number" id="eN" min="0" step="any" inputmode="decimal" value="${b.num || ""}"></label></div>
     <h3 style="font-size:17px;margin-top:6px">Files in this book</h3>
     <ul class="files">${b.files.map(f => `<li><span>${esc(f.n)}</span><select data-f="${esc(f.id)}" aria-label="Book for ${esc(f.n)}"><option value="">Keep in this book</option><option value="solo">Make it its own book</option>${others.map(o => `<option value="${esc(o.id)}">Move to: ${esc(o.title)} (${esc(o.author)})</option>`).join("")}</select></li>`).join("")}</ul>
     <p class="small">${corr.canWrite ? "Fixes are saved to the shared list in your Drive folder, so everyone with the folder sees them. Your audio files are never changed." : "Fixes are saved on this phone only. The folder owner's fixes reach everyone."}</p>
@@ -533,11 +609,11 @@ function editDialog(b) {
   $("ef").onsubmit = e => {
     const v = e.submitter && e.submitter.value;
     if (v !== "save" && v !== "reset") return;
-    const o = { title: $("eT").value.trim(), author: $("eA").value.trim(), genre: $("eG").value.trim() };
+    const o = { title: $("eT").value.trim(), author: $("eA").value.trim(), genre: $("eG").value.trim(), series: $("eS").value.trim(), num: parseFloat($("eN").value) || 0 };
     const moves = [...d.querySelectorAll("select[data-f]")].filter(s => s.value).map(s => [s.dataset.f, s.value]);
     const mutate = t => {
       if (v === "save") {
-        if (o.title !== b.title || o.author !== b.author || o.genre !== b.genre) t.b[b.id] = Object.assign({}, t.b[b.id], o);
+        if (o.title !== b.title || o.author !== b.author || o.genre !== b.genre || o.series !== b.series || o.num !== b.num) t.b[b.id] = Object.assign({}, t.b[b.id], o);
         moves.forEach(([f, to]) => { t.mv[f] = to; });
       } else { delete t.b[b.id]; b.files.forEach(f => delete t.mv[f.id]); }
     };
@@ -858,7 +934,7 @@ async function refresh(force) {
   if (!user()) drive("/about", { fields: "user(emailAddress)" }).then(j => ls.set("abp.user", { email: j.user.emailAddress })).catch(() => {});
   if (scanData) fetchCorrections().then(() => { rebuild(); softRender(); });
   rebuild(); render(); schedSync(2000);
-  const stale = !scanData || Date.now() - scanData.at > RESCAN_H * 3600e3;
+  const stale = !scanData || scanData.v !== SCAN_V || Date.now() - scanData.at > RESCAN_H * 3600e3;
   if ((force || stale) && !scanning) {
     scanning = true;
     try {
@@ -886,5 +962,5 @@ rebuild();
 if (h && byId.has(h)) view.b = h;
 if (scanData || live()) refresh(false); else signInView("");
 // Test hook: lets the automated tests reach internals. Harmless in normal use.
-window.__lib = { get books() { return books; }, get cur() { return cur; }, scan: () => scanData, unitsOf };
+window.__lib = { get books() { return books; }, shelves: () => shelves(shown()), view, get cur() { return cur; }, scan: () => scanData, unitsOf };
 })();

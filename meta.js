@@ -60,7 +60,19 @@
 
   /* ---------- MP3 / ID3v2 ---------- */
   const ID3 = { TIT2: "title", TALB: "album", TPE1: "artist", TPE2: "albumArtist", TCON: "genre", TRCK: "track", TPOS: "disc", TYER: "year", TDRC: "year",
-    TT2: "title", TAL: "album", TP1: "artist", TP2: "albumArtist", TCO: "genre", TRK: "track", TYE: "year" };
+    TT2: "title", TAL: "album", TP1: "artist", TP2: "albumArtist", TCO: "genre", TRK: "track", TYE: "year",
+    TIT1: "grouping", TT1: "grouping", MVNM: "series", MVIN: "seriesPart", TXXX: "txxx" };
+  // TXXX holds "description\0value"; audiobook taggers use SERIES and SERIES-PART.
+  function txxx(d) {
+    const enc = d[0], b = d.subarray(1);
+    let z = -1;
+    if (enc === 1 || enc === 2) { for (let i = 0; i + 1 < b.length; i += 2) if (!b[i] && !b[i + 1]) { z = i; break; } }
+    else z = b.indexOf(0);
+    if (z < 0) return null;
+    const desc = decode(b.subarray(0, z), enc), val = decode(b.subarray(z + (enc === 1 || enc === 2 ? 2 : 1)), enc);
+    return [desc, val];
+  }
+  const TXXX_KEY = k => /^(series|mvnm)$/i.test(k) ? "series" : /^(series[-_ ]?(part|index|number|no|#)|mvin)$/i.test(k) ? "seriesPart" : "";
 
   function frames(buf, start, end, v, onFrame) {
     const hl = v === 2 ? 6 : 10;
@@ -101,6 +113,9 @@
             frames(d, z + 17, d.length, v, (sid, o, n) => { if (sid === "TIT2" && !c.title) c.title = decode(d.subarray(o + 1, o + n), d[o]); });
             chapters.push(c);
           }
+        } else if (id === "TXXX") {
+          const kv = txxx(d), k = kv && TXXX_KEY(kv[0]);
+          if (k && !tags[k] && kv[1]) tags[k] = kv[1];
         } else if (!tags[ID3[id]]) {
           tags[ID3[id]] = decode(d.subarray(1), d[0]);
         }
@@ -128,7 +143,7 @@
   }
   const kid = (list, t) => list.find(a => a.type === t);
 
-  const ILST = { "©nam": "title", "©alb": "album", "©ART": "artist", "aART": "albumArtist", "©gen": "genre", "©day": "year", "©wrt": "composer" };
+  const ILST = { "©nam": "title", "©alb": "album", "©ART": "artist", "aART": "albumArtist", "©gen": "genre", "©day": "year", "©wrt": "composer", "©grp": "grouping", "©mvn": "series" };
 
   async function readMp4(r) {
     const tags = {};
@@ -149,12 +164,19 @@
         const off = ascii(probe, 4, 4) === "hdlr" ? 0 : 4;
         const ilst = kid(await atoms(r, meta.body + off, meta.end), "ilst");
         if (ilst) for (const it of await atoms(r, ilst.body, ilst.end)) {
-          const key = ILST[it.type] || (it.type === "trkn" ? "track" : "");
+          let key = ILST[it.type] || (it.type === "trkn" ? "track" : it.type === "©mvi" ? "seriesPart" : it.type === "----" ? "free" : "");
           if (!key || it.end - it.body > 65536) continue;
-          const d = kid(await atoms(r, it.body, it.end), "data");
+          const parts = await atoms(r, it.body, it.end), d = kid(parts, "data");
           if (!d) continue;
+          if (key === "free") {
+            // Freeform iTunes tag: ----:com.apple.iTunes:SERIES
+            const nm = kid(parts, "name");
+            key = nm ? TXXX_KEY(decode((await r.read(nm.body, nm.end - nm.body)).subarray(4), 3)) : "";
+            if (!key || tags[key]) continue;
+          }
           const b = await r.read(d.body, d.end - d.body);
           if (key === "track") { if (b.length >= 12) tags.track = String(be16(b, 10)); }
+          else if (key === "seriesPart" && it.type === "©mvi") { if (b.length >= 10) tags.seriesPart = String(be16(b, 8)); }
           else tags[key] = decode(b.subarray(8), 3);
         }
       }
