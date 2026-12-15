@@ -508,7 +508,7 @@ function setStatus(s) { status = s; const el = $("status"); if (el) el.textConte
 // One media type menu instead of a row of tabs: Audiobooks always, other types once their folder has something in it.
 let libHas = ls.get("abp.libHas", {});
 function tabs() {
-  const list = SOURCES.filter(s => s.type === "audio" || s.type === view.tab || libHas[s.type]);
+  const list = SOURCES; // every type is always on the menu; an empty one says so when opened
   return `<div class="libsw"><label><span class="vh">Media type</span><select id="mtype">${list.map(s => `<option value="${s.type}" ${view.tab === s.type ? "selected" : ""}>${esc(s.label)}</option>`).join("")}</select></label>
     <button class="ib" id="opts" aria-label="Settings" title="Settings"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19.4 13a7.5 7.5 0 0 0 0-2l2-1.6-2-3.4-2.4 1a7.6 7.6 0 0 0-1.7-1L15 3.5h-4l-.4 2.5a7.6 7.6 0 0 0-1.7 1l-2.4-1-2 3.4L6.6 11a7.5 7.5 0 0 0 0 2l-2 1.6 2 3.4 2.4-1a7.6 7.6 0 0 0 1.7 1l.4 2.5h4l.4-2.5a7.6 7.6 0 0 0 1.7-1l2.4 1 2-3.4zM13 15.5a3.5 3.5 0 1 1 0-7 3.5 3.5 0 0 1 0 7z" transform="translate(-1 0)"/></svg></button>
     ${dlButton()}</div>`;
@@ -651,7 +651,7 @@ function sugCands() {
   return out;
 }
 function sugPicks() {
-  if (!opts.sugg || !books.length || !scanData) return [];
+  if (!books.length || !scanData) return [];
   const d = today(); let S = ls.get("abp.sug", null);
   if (!S || S.d !== d) {
     // Chosen once a day: the best reasons first, mixed a little by the day so equal scores rotate,
@@ -665,30 +665,51 @@ function sugPicks() {
   return S.p.filter(x => byId.has(x.id) && !P[x.id] && !fin[x.id] && !sugNo[x.id]).map(x => ({ b: byId.get(x.id), why: x.why }));
 }
 const calm = () => matchMedia("(prefers-reduced-motion:reduce)").matches;
+// What stands on top of the shelf: the book being listened to now ("Continue reading"), a few other
+// part-done books ("Pick up where you left off"), then today's suggestions. Ten covers at most.
+let sugList = [];
+const PART_MAX = 4;
+function sugItems() {
+  if (!books.length || !scanData) return [];
+  const P = pos(), part = books.filter(b => P[b.id] && !fin[b.id] && b.kind !== "music").sort((a, b) => P[b.id].at - P[a.id].at);
+  const out = [];
+  if (part[0]) out.push({ b: part[0], why: "Continue reading", k: "cont" });
+  part.slice(1, 1 + PART_MAX).forEach(b => out.push({ b, why: "Pick up where you left off", k: "part" }));
+  if (opts.sugg) sugPicks().slice(0, 10 - out.length).forEach(x => out.push({ b: x.b, why: x.why, k: "sug" }));
+  return out;
+}
 function sugHTML(ps) {
+  sugList = ps;
   if (!ps.length) return "";
   sugIdx = ((sugIdx % ps.length) + ps.length) % ps.length;
-  return `<section class="sug" id="sug" aria-roledescription="carousel" aria-label="Suggested books"><h2>Suggested for you <small>${ps.length} today</small></h2>
-    <div class="sug-track" id="sugT">${ps.map(({ b, why }, i) => `<div class="sug-c" data-i="${i}" data-sb="${esc(b.id)}" style="--g:${gcol(b.genre)}" role="group" aria-roledescription="slide" aria-label="${i + 1} of ${ps.length}">
-      ${coverImg(b, "sug-cv")}<div class="sug-in"><span class="sug-why">${esc(why)}</span><b>${esc(b.title)}</b><span class="meta">${esc(b.author)}${b.year ? " · " + b.year : ""}</span>
-      <span class="sug-acts"><button class="btn pri sug-play" data-sp="${esc(b.id)}">Play</button><button class="sug-x" data-sx="${esc(b.id)}" aria-label="Not interested in ${esc(b.title)}" title="Not interested">✕</button></span></div></div>`).join("")}</div>
-    ${ps.length > 1 ? `<div class="sug-dots" role="tablist">${ps.map((_, i) => `<button class="sug-dot" data-d="${i}" aria-label="Suggestion ${i + 1}"></button>`).join("")}</div>` : ""}</section>`;
+  return `<section class="sug" id="sug" aria-roledescription="carousel" aria-label="Books for you"><span class="sug-lab">${ps.some(x => x.k === "sug") ? "Suggested for you" : "Your books"}</span>
+    <div class="sug-track" id="sugT">${ps.map(({ b }, i) => `<div class="sug-c" data-i="${i}" data-sb="${esc(b.id)}" style="--g:${gcol(b.genre)}" role="group" aria-roledescription="slide" aria-label="${esc(b.title)}, ${i + 1} of ${ps.length}">
+      ${b.cover ? coverImg(b, "sug-cv") : `<span class="sug-cv ph"><b>${esc(b.title)}</b><small>${esc(b.author)}</small></span>`}</div>`).join("")}</div>
+    <div class="sug-plank"></div>
+    <div class="sug-in" id="sugIn" aria-live="polite"></div>
+    ${ps.length > 1 ? `<div class="sug-dots" role="tablist">${ps.map((x, i) => `<button class="sug-dot" data-d="${i}" aria-label="${esc(x.b.title)}"></button>`).join("")}</div>` : ""}</section>`;
 }
+function sugInfo() {
+  const el = $("sugIn"), it = sugList[sugIdx]; if (!el || !it) return;
+  const b = it.b, p = pos()[b.id];
+  el.innerHTML = `<span class="sug-why">${esc(it.why)}</span><b>${esc(b.title)}</b><span class="meta">${esc(b.author)}${b.year ? " · " + b.year : ""}${p ? ` · ${pct(b)}% heard` : ""}</span>
+    <span class="sug-acts"><button class="btn pri sug-play" data-sp="${esc(b.id)}">${p ? "Resume" : "Play"}</button>${it.k === "sug" ? `<button class="sug-x" data-sx="${esc(b.id)}" aria-label="Not interested in ${esc(b.title)}" title="Not interested">✕</button>` : ""}</span>`;
+}
+const STEP = 104; // px between covers standing on the shelf
 function sugLayout(dx) {
   const T = $("sugT"); if (!T) return;
-  const cs = [...T.children], n = cs.length, w = T.clientWidth || 1;
+  const cs = [...T.children], n = cs.length;
   cs.forEach((c, i) => {
     let o = i - sugIdx; if (n > 2) { if (o > n / 2) o -= n; if (o < -n / 2) o += n; }
-    const x = o + (dx || 0) / (w * 0.62), a = Math.abs(x);
-    c.style.transform = `translateX(calc(-50% + ${x * 62}%)) scale(${Math.max(0.7, 1 - a * 0.24)})`;
-    c.style.opacity = a > 1.6 ? 0 : String(Math.max(0.35, 1 - a * 0.6));
+    const x = o + (dx || 0) / STEP, a = Math.abs(x);
+    c.style.transform = `translateX(calc(-50% + ${x * STEP - Math.sign(x) * Math.max(0, a - 1) * 30}px)) scale(${Math.max(0.62, 1 - Math.min(a, 1) * 0.26 - Math.max(0, a - 1) * 0.1)})`;
+    c.style.opacity = a > 2.6 ? 0 : String(a < 0.5 ? 1 : Math.max(0.3, 0.75 - (a - 1) * 0.3));
     c.style.zIndex = String(10 - Math.round(a * 2));
-    c.style.pointerEvents = a > 1.6 ? "none" : "";
+    c.style.pointerEvents = a > 2.6 ? "none" : "";
     c.classList.toggle("front", o === 0);
-    c.setAttribute("aria-hidden", o === 0 ? "false" : "true");
-    c.querySelectorAll("button").forEach(x => x.tabIndex = o === 0 ? 0 : -1);
   });
   document.querySelectorAll(".sug-dot").forEach((d, i) => d.setAttribute("aria-current", i === sugIdx ? "true" : "false"));
+  if (!dx) sugInfo();
 }
 function sugGo(i, n) { sugIdx = ((i % n) + n) % n; sugLast = Date.now(); sugLayout(); }
 // Auto-advance: one steady timer, so redraws of the library don't restart the count. It only counts
@@ -720,13 +741,17 @@ function sugWire() {
     // A swipe, or a long press held to stop it moving, is not a tap.
     if (moved || Date.now() - t0 > 700) { moved = false; e.stopPropagation(); return; }
     const c = e.target.closest(".sug-c"); if (!c) return; e.stopPropagation();
-    const id = c.dataset.sb;
-    if (e.target.closest("[data-sx]")) {
-      sugNo[id] = Date.now(); ls.set("abp.sugNo", sugNo); libraryView();
+    if (!c.classList.contains("front")) return sugGo(+c.dataset.i, n);
+    go(c.dataset.sb);
+  });
+  $("sugIn").addEventListener("click", e => {
+    const x = e.target.closest("[data-sx]"), pl = e.target.closest("[data-sp]"); if (!x && !pl) return; e.stopPropagation();
+    if (x) {
+      const id = x.dataset.sx; sugNo[id] = Date.now(); ls.set("abp.sugNo", sugNo); libraryView();
       return toast("Won't suggest that again.", () => { delete sugNo[id]; ls.set("abp.sugNo", sugNo); if (!view.b && !view.page && view.tab === "audio") libraryView(); });
     }
-    if (!c.classList.contains("front")) return sugGo(+c.dataset.i, n);
-    if (e.target.closest("[data-sp]")) { start(id, 0); return go(id); }
+    const id = pl.dataset.sp, b = byId.get(id), p = pos()[id];
+    if (b && p) start(id, unitAt(b, p.f, p.t), p.t); else start(id, 0);
     go(id);
   });
   S.querySelectorAll(".sug-dot").forEach(d => d.onclick = e => { e.stopPropagation(); sugGo(+d.dataset.d, n); });
@@ -744,6 +769,7 @@ function libraryView() {
   $("hd").innerHTML = `${tabs()}<h1>Audiobooks</h1>
     <div class="stats"><div><b>${books.length}</b>books</div><div><b>${authors.size}</b>authors</div><div><b>${genres.size}</b>genres</div>
     <span class="status" id="status">${esc(status)}</span><button class="btn" id="rf" title="Check Drive for new books">Refresh</button></div>
+    ${!view.q && !view.g ? sugHTML(sugItems()) : sugHTML([])}
     <div class="shelfwrap"><div class="shelf" aria-label="Bookshelf">${r.length ? r.map((b, i) => spine(b, i)).join("") : `<span class="empty-shelf">No books match.</span>`}</div></div>
     <div class="plank"></div>`;
   const gc = {}; books.forEach(b => gc[b.genre] = (gc[b.genre] || 0) + 1);
@@ -759,8 +785,7 @@ function libraryView() {
   $("rf").onclick = () => refresh(true);
   if (!books.length) { $("main").innerHTML = `<p class="msg">${scanData ? "No audiobooks found in the folder yet." : "Reading the Drive folder…"}</p>`; return; }
   const P = pos(), cont = books.filter(b => P[b.id]).sort((a, b) => P[b.id].at - P[a.id].at).slice(0, 4);
-  let h = !view.q && !view.g ? sugHTML(sugPicks()) : "";
-  h += cont.length && !view.q && !view.g && view.srt !== "recent" && view.grp !== "status" ? `<h2>Continue listening</h2><div class="grid">${cont.map(card).join("")}</div>` : "";
+  let h = cont.length && !view.q && !view.g && view.srt !== "recent" && view.grp !== "status" ? `<h2>Continue listening</h2><div class="grid">${cont.map(card).join("")}</div>` : "";
   if (!r.length) h += `<p class="msg">No books match “${esc(view.q)}”${view.g ? " in " + esc(view.g) : ""}.</p>`;
   else h += shelves(r).map(({ name, books: bs }) => `<h2>${view.grp === "genre" ? `<i style="width:12px;height:12px;border-radius:50%;background:${gcol(name)};display:inline-block"></i>` : ""}${esc(name)} <small>${bs.length} ${bs.length > 1 ? "books" : "book"}</small></h2><div class="grid">${bs.map(card).join("")}</div>`).join("");
   $("main").innerHTML = h;
@@ -806,6 +831,9 @@ function mediaWire(s) { $("mrf").onclick = () => loadMedia(s.type, true); }
 function mediaError(s, d) {
   return d && d.err && !(d.items && d.items.length) ? `<div class="err"><b>Couldn't read the ${esc(s.label)} folder.</b><br>${d.err === 404 ? "This Google account can't see it yet. Ask Nick to share the Media Library folder with this account." : "Check your connection and tap Refresh."}</div>` : "";
 }
+// What an empty media type shows, with the Media Library folder to put files in.
+const FOLDER_NAME = { audio: "Audiobooks", music: "Music", sheet: "Sheet Music", movies: "Movies", shows: "Shows", comics: "Comics", ebooks: "Ebooks" };
+const emptyHTML = (s, what) => `<div class="soon empty"><p class="big">Looks empty in here...</p><p>Put ${what} in the <b>Media Library › ${esc(FOLDER_NAME[s.type] || s.label)}</b> folder in Google Drive, then tap Refresh.</p></div>`;
 function soonView() {
   const s = SOURCES.find(x => x.type === view.tab), d = mediaData[s.type], n = d && d.items ? d.items.length : 0;
   loadMedia(s.type);
@@ -813,7 +841,8 @@ function soonView() {
   $("bar").hidden = true;
   $("main").innerHTML = mediaError(s, d) || `<div class="soon">${!d ? "<p>Reading the folder…</p>" : n
     ? `<p>${n} ${n === 1 ? "file is" : "files are"} in your ${esc(s.label)} folder. Playing ${esc(s.label.toLowerCase())} in the app comes in a later update.</p><ul class="files">${d.items.slice(0, 50).map(f => `<li>${esc((f.p ? f.p + "/" : "") + f.n)}</li>`).join("")}</ul>`
-    : `<p>Nothing here yet. Put ${esc(s.label.toLowerCase())} in the <b>${esc(s.label)}</b> folder in Google Drive and they'll show up here.</p>`}</div>`;
+    : ""}</div>`;
+  if (d && !mediaError(s, d) && !n) $("main").innerHTML = emptyHTML(s, esc(s.label.toLowerCase()));
   mediaWire(s);
 }
 
@@ -886,7 +915,7 @@ function musicList() {
   const s = SOURCES.find(x => x.type === "music"), d = mediaData.music, q = norm(view.mq || "");
   const err = mediaError(s, d); if (err) { $("main").innerHTML = err; return; }
   if (!d || !d.items) { $("main").innerHTML = `<p class="msg">Reading the Music folder…</p>`; return; }
-  if (!albums.length) { $("main").innerHTML = `<div class="soon"><p>No music yet. Put albums in the <b>Music</b> folder in Google Drive, one folder per album (Artist / Album / songs works best). Then tap Refresh.</p></div>`; return; }
+  if (!albums.length) { $("main").innerHTML = emptyHTML(SOURCES.find(x => x.type === "music"), "albums, one folder per album (Artist / Album / songs works best),"); return; }
   const r = albums.filter(a => !q || norm(a.title + " " + a.author + " " + a.units.map(u => u.label).join(" ")).includes(q));
   if (!r.length) { $("main").innerHTML = `<p class="msg">No music matches “${esc(view.mq)}”.</p>`; return; }
   const m = new Map(); r.forEach(a => { if (!m.has(a.author)) m.set(a.author, []); m.get(a.author).push(a); });
@@ -933,7 +962,7 @@ function sheetList() {
   const err = mediaError(s, d); if (err) { $("main").innerHTML = err; return; }
   if (!d || !d.items) { $("main").innerHTML = `<p class="msg">Reading the Sheet Music folder…</p>`; return; }
   const all = scores();
-  if (!all.length) { $("main").innerHTML = `<div class="soon"><p>No sheet music yet. Put PDFs in the <b>Sheet Music</b> folder in Google Drive (subfolders are fine: they become sections). Then tap Refresh.</p></div>`; return; }
+  if (!all.length) { $("main").innerHTML = emptyHTML(SOURCES.find(x => x.type === "sheet"), "PDFs (subfolders are fine: they become sections)"); return; }
   const r = all.filter(f => !q || norm(f.p + " " + f.n).includes(q)).sort((a, b) => coll.compare(a.p, b.p) || coll.compare(stem(a.n), stem(b.n)));
   const recent = all.filter(f => spos[f.id]).sort((a, b) => spos[b.id].at - spos[a.id].at).slice(0, 4);
   let h = recent.length && !q ? `<h2>Recently opened</h2><div class="grid">${recent.map(scoreCard).join("")}</div>` : "";
@@ -1624,5 +1653,5 @@ rebuild();
 if (h && byId.has(h)) view.b = h;
 if (scanData || live()) refresh(false); else signInView("");
 // Test hook: lets the automated tests reach internals. Harmless in normal use.
-window.__lib = { get books() { return books; }, shelves: () => shelves(shown()), view, get cur() { return cur; }, scan: () => scanData, unitsOf };
+window.__lib = { get books() { return books; }, sug: () => sugList.map(x => x.b.title + " — " + x.why), shelves: () => shelves(shown()), view, get cur() { return cur; }, scan: () => scanData, unitsOf };
 })();
