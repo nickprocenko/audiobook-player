@@ -508,7 +508,7 @@ function setStatus(s) { status = s; const el = $("status"); if (el) el.textConte
 let libHas = ls.get("abp.libHas", {});
 function tabs() {
   const list = SOURCES.filter(s => s.type === "audio" || s.type === view.tab || libHas[s.type]);
-  return `<div class="libsw"><label><span class="vh">Media type</span><select id="mtype">${list.map(s => `<option value="${s.type}" ${view.tab === s.type ? "selected" : ""}>${esc(s.label)}</option>`).join("")}</select></label></div>`;
+  return `<div class="libsw"><label><span class="vh">Media type</span><select id="mtype">${list.map(s => `<option value="${s.type}" ${view.tab === s.type ? "selected" : ""}>${esc(s.label)}</option>`).join("")}<option value="downloads" ${view.tab === "downloads" ? "selected" : ""}>Downloads</option></select></label></div>`;
 }
 document.addEventListener("change", e => {
   if (e.target.id !== "mtype") return;
@@ -585,7 +585,7 @@ function card(b) {
   const p = pos()[b.id], pc = pct(b);
   return `<button class="card" id="c${esc(b.id)}" data-b="${esc(b.id)}" style="--g:${gcol(b.genre)}"><span class="st"></span>${coverImg(b)}<span class="bd">
     <b>${esc(b.title)}</b><span class="meta">${esc(b.author)}${b.year ? " · " + b.year : ""}</span>
-    <span class="tags"><span class="tag">${esc(b.genre)}</span>${b.series ? `<span class="tag n">${esc(b.series)}${b.num ? " #" + b.num : ""}</span>` : ""}<span class="tag n">${b.units.length > 1 ? b.units.length + " chapters" : "1 track"}</span>${p ? `<span class="tag n">${pc}% heard</span>` : ""}${dlPct(b) === 100 ? `<span class="tag n">On phone</span>` : ""}</span>
+    <span class="tags"><span class="tag">${esc(b.genre)}</span>${b.series ? `<span class="tag n">${esc(b.series)}${b.num ? " #" + b.num : ""}</span>` : ""}<span class="tag n">${b.units.length > 1 ? b.units.length + " chapters" : "1 track"}</span>${fin[b.id] ? `<span class="tag n">Finished</span>` : p ? `<span class="tag n">${pc}% heard</span>` : ""}${dlPct(b) === 100 ? `<span class="tag n">On phone</span>` : ""}</span>
     ${p ? `<span class="prog"><i style="width:${pc}%"></i></span>` : ""}</span></button>`;
 }
 function libraryView() {
@@ -895,17 +895,32 @@ function bookView() {
   $("bar").hidden = true;
   $("hd").innerHTML = `<button class="back" id="bk">← Library</button>
     <div class="hero" style="--g:${gcol(b.genre)}">${coverImg(b)}<div><h1>${esc(b.title)}</h1><p class="meta">${esc(b.author)}${b.year ? " · " + b.year : ""}</p>
-    <div class="tags"><span class="tag">${esc(b.genre)}</span>${b.series ? `<span class="tag n">${esc(b.series)}${b.num ? " #" + b.num : ""}</span>` : ""}<span class="tag n">${b.units.length > 1 ? b.units.length + " chapters" : "1 track"}</span></div></div></div>`;
-  $("main").innerHTML = `<div class="row" style="margin-bottom:14px"><button class="btn pri" id="pl">${playing ? (au.paused ? "Resume" : "Playing") : p ? `Resume ${esc(b.units[cu] ? b.units[cu].label.toLowerCase() : "")} at ${fmt(p.t - (b.units[cu] ? b.units[cu].s : 0))}` : "Play from the start"}</button>
-    ${p && !playing ? `<button class="btn" id="rs">Start over</button>` : ""}<button class="btn" id="edit">Edit details</button><button class="btn" id="dl">${pins[b.id] ? (dlPct(b) < 100 ? `Downloading ${dlPct(b)}%` : "Downloaded ✓") : "Download"}</button></div>
+    <div class="tags"><span class="tag">${esc(b.genre)}</span>${b.series ? `<span class="tag n">${esc(b.series)}${b.num ? " #" + b.num : ""}</span>` : ""}<span class="tag n">${b.units.length > 1 ? b.units.length + " chapters" : "1 track"}</span>${fin[b.id] ? `<span class="tag n">${esc(finText(b.id))}</span>` : ""}</div></div></div>`;
+  $("main").innerHTML = `<div class="row" style="margin-bottom:14px"><button class="btn pri" id="pl">${playing ? (au.paused ? "Resume" : "Playing") : fin[b.id] ? "Listen again" : p ? `Resume ${esc(b.units[cu] ? b.units[cu].label.toLowerCase() : "")} at ${fmt(p.t - (b.units[cu] ? b.units[cu].s : 0))}` : "Play from the start"}</button>
+    ${p && !playing ? `<button class="btn" id="rs">Start over</button>` : ""}${p && !fin[b.id] ? `<button class="btn" id="mf">Mark finished</button>` : ""}<button class="btn" id="edit">Edit details</button><button class="btn" id="dl">${pins[b.id] ? (dlPct(b) < 100 ? `Downloading ${dlPct(b)}%` : "Downloaded ✓") : "Download"}</button></div>
+    ${isArchived(b) ? `<p class="small">Archived: your place is kept, the audio isn't on this phone. Playing it puts it back at the top of smart downloads.</p>` : ""}
     ${!pins[b.id] && dlPct(b) > 0 ? `<p class="small">${dlPct(b)}% of this book is on the phone (smart download).</p>` : ""}
     ${b.units[0].single ? `<p class="small">This book is one long track with no chapter marks. Use the 30-second skips to move around.</p>` : ""}
     <ol class="chs">${b.units.map((u, i) => `<li><button data-u="${i}" class="${i === cu ? "on" : ""}"><span>${esc(u.label)}</span><span class="z">${u.e != null ? fmt(u.e - u.s) : b.files.length > 1 ? Math.round(b.files[u.f].s / 1048576) + " MB" : ""}</span></button></li>`).join("")}</ol>`;
   $("bk").onclick = () => go(null);
-  $("pl").onclick = () => { if (playing) { au.play().catch(() => {}); return; } p ? start(b.id, unitAt(b, p.f, p.t), p.t) : start(b.id, 0); };
+  $("pl").onclick = () => {
+    if (playing) { au.play().catch(() => {}); return; }
+    if (fin[b.id]) {
+      if (!confirm("Listen again from the start?")) return;
+      const P = pos(); delete P[b.id]; ls.set("abp.pos", P); delete fin[b.id]; saveDl();
+      return start(b.id, 0);
+    }
+    p ? start(b.id, unitAt(b, p.f, p.t), p.t) : start(b.id, 0);
+  };
+  if ($("mf")) $("mf").onclick = () => {
+    // "I'm done with it": stop it if it's the one loaded, so Play then offers to listen again.
+    if (cur && cur.b === b.id) { savePos(); au.pause(); cur = null; $("deck").hidden = true; }
+    markFinished(b.id); bookView();
+    toast("Marked finished.", () => { delete fin[b.id]; if (finN[b.id]) finN[b.id]--; saveDl(); schedSync(500); bookView(); });
+  };
   if ($("rs")) $("rs").onclick = () => start(b.id, 0);
   $("edit").onclick = () => editDialog(b);
-  $("dl").onclick = () => { if (pins[b.id]) delete pins[b.id]; else { pins[b.id] = 1; delete skip[b.id]; ls.set("abp.skip", skip); } ls.set("abp.pins", pins); bookView(); schedSync(100);
+  $("dl").onclick = () => { if (pins[b.id]) delete pins[b.id]; else pins[b.id] = 1; ls.set("abp.pins", pins); bookView(); schedSync(100);
     toast(pins[b.id] ? (netOk() ? "Downloading this book." : "Will download when you're on Wi-Fi.") : "Removed from downloads."); };
 }
 // Background updates skip the redraw while someone is typing or editing.
@@ -913,6 +928,7 @@ function softRender() { const a = document.activeElement; if ((a && a.id === "q"
 function render() {
   if (view.page === "settings") return settingsView();
   if (view.b) return bookView();
+  if (view.tab === "downloads") return downloadsView();
   if (view.tab === "sheet") return sheetView();
   if (view.tab === "music") return musicView();
   if (view.tab !== "audio") return soonView();
@@ -929,7 +945,12 @@ document.addEventListener("click", e => {
   if (sp) { const el = document.getElementById("c" + sp.dataset.b); if (el) { el.scrollIntoView({ behavior: matchMedia("(prefers-reduced-motion:reduce)").matches ? "auto" : "smooth", block: "center" }); el.classList.remove("flash"); void el.offsetWidth; el.classList.add("flash"); } return; }
   const sc = e.target.closest(".card[data-s]"); if (sc) return openScore(sc.dataset.s);
   const c = e.target.closest(".card"); if (c) return go(c.dataset.b);
-  const u = e.target.closest(".chs button"); if (u && view.b) return start(view.b, +u.dataset.u);
+  const u = e.target.closest(".chs button");
+  if (u && view.b) {
+    const b = byId.get(view.b);
+    if (b && b.kind !== "music" && fin[b.id] && !(cur && cur.b === b.id)) { if (!confirm(`Listen again from ${b.units[+u.dataset.u].label}?`)) return; delete fin[b.id]; saveDl(); }
+    return start(view.b, +u.dataset.u);
+  }
 });
 
 /* ---- Corrections ----
@@ -1018,14 +1039,46 @@ async function writeCorrections() {
   corr.id = (await r.json()).id; ls.set("abp.corr", corr); ls.set("abp.corrDirty", false);
 }
 let toastT = 0;
-function toast(m) { const t = $("toast"); t.textContent = m; t.hidden = false; clearTimeout(toastT); toastT = setTimeout(() => { t.hidden = true; }, 4000); }
+function toast(m, undo) {
+  const t = $("toast"); t.textContent = m; t.hidden = false; clearTimeout(toastT);
+  if (undo) { const u = document.createElement("button"); u.className = "undo"; u.textContent = "Undo"; u.onclick = () => { t.hidden = true; undo(); }; t.append(" ", u); }
+  toastT = setTimeout(() => { t.hidden = true; }, undo ? 7000 : 4000);
+}
 
 /* ---- Downloads, like a music app's: smart downloads of books you've started, up to a size you pick,
    plus books you choose to keep. Over Wi-Fi only unless mobile data is allowed. ---- */
 const GB = 1073741824, BLOCK = 2 * 1024 * 1024;
 const LIMITS = [0.25, 0.5, 1, 2, 3, 5, 8, 12, 16, 24, 32];
 let dl = Object.assign({ smart: true, limit: 2, mobile: false }, ls.get("abp.dl", {}));
-let pins = ls.get("abp.pins", {}), fin = ls.get("abp.fin", {}), skip = ls.get("abp.skip", {});
+// pins: kept on purpose ("download for later", outside the limit). fin: finished, with the date.
+// arch: archived, keyed to the place's time then: the place is kept, the audio isn't, nothing downloads again until the book is played.
+let pins = ls.get("abp.pins", {}), fin = ls.get("abp.fin", {}), arch = ls.get("abp.arch", ls.get("abp.skip", {}));
+let finN = ls.get("abp.finN", {}), opts = Object.assign({ countFin: false }, ls.get("abp.opts", {}));
+const DAY = 864e5, STALE = 60 * DAY;
+const saveDl = () => { ls.set("abp.pins", pins); ls.set("abp.fin", fin); ls.set("abp.arch", arch); ls.set("abp.finN", finN); };
+// Started, not finished, and either put away by hand, pushed past the limit, or not played for 60 days.
+function isArchived(b, P) { const p = (P || pos())[b.id]; return !!(p && !fin[b.id] && ((arch[b.id] && arch[b.id] >= p.at) || Date.now() - p.at >= STALE)); }
+// The smart downloads list: started, not finished, not archived, most recently played first.
+function smartList() { const P = pos(); return books.filter(b => P[b.id] && !fin[b.id] && !isArchived(b, P)).sort((a, b) => P[b.id].at - P[a.id].at); }
+function markFinished(id) {
+  if (fin[id]) return;
+  fin[id] = Date.now(); delete arch[id]; delete pins[id];
+  if (opts.countFin) finN[id] = (finN[id] || 0) + 1;
+  saveDl(); schedSync(1000);
+}
+function abandon(id) {
+  const P = pos(), was = { p: P[id], a: arch[id], f: fin[id] };
+  if (cur && cur.b === id) { au.pause(); cur = null; $("deck").hidden = true; }
+  delete P[id]; ls.set("abp.pos", P); delete arch[id]; delete fin[id]; saveDl(); schedSync(500);
+  const b = byId.get(id);
+  toast(`Abandoned “${b ? b.title : "book"}”. It's back to Not started.`, () => {
+    const Q = pos(); if (was.p) Q[id] = was.p; ls.set("abp.pos", Q);
+    if (was.a) arch[id] = was.a; if (was.f) fin[id] = was.f; saveDl(); schedSync(500); render();
+  });
+  render();
+}
+const dayText = t => new Date(t).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" });
+const finText = id => `Finished ${dayText(fin[id])}${opts.countFin && finN[id] > 1 ? ` · ${finN[id]} times` : ""}`;
 const have = new Map(); // fileId -> Set of block numbers on the phone
 let dlMsg = "", dlGen = 0, dlTimer = 0;
 const nb = f => Math.ceil(f.s / BLOCK);
@@ -1034,20 +1087,26 @@ const gbText = g => g * 1024 < 1 && g > 0 ? "under 1 MB" : g < 1 ? Math.round(g 
 function netOk() { const c = navigator.connection; if (!navigator.onLine) return false; if (dl.mobile || !c || !c.type) return true; return c.type !== "cellular"; }
 function bookHave(b) { let n = 0; b.files.forEach(f => { const s = have.get(f.id); if (s) s.forEach(k => { n += Math.min(BLOCK, f.s - k * BLOCK); }); }); return n; }
 const dlPct = b => Math.floor(bookHave(b) / b.total * 100);
-function plan() {
+// commit: archive the books that don't fit (only when actually syncing, not when drawing a preview).
+function plan(commit) {
   const P = pos(), out = [];
   const add = (b, f, k, exempt, why) => { if (b && !out.some(x => x.b === b)) out.push({ b, f, k, exempt, why }); };
   if (cur && byId.get(cur.b)) {
     const b = byId.get(cur.b), u = unit(), f = b.files[u.f], bps = au.duration ? f.s / au.duration : 16000;
     add(b, u.f, Math.floor((au.currentTime || u.s) * bps / BLOCK), true, "Playing now");
   }
-  Object.keys(pins).forEach(id => add(byId.get(id), 0, 0, true, "Downloaded by you"));
-  if (dl.smart) books.filter(b => P[b.id] && !fin[b.id] && !(skip[b.id] && skip[b.id] >= P[b.id].at) && Date.now() - P[b.id].at < 60 * 864e5)
-    .sort((a, b) => P[b.id].at - P[a.id].at).forEach(b => add(b, Math.min(P[b.id].f || 0, b.files.length - 1), 0, false, "Smart download"));
+  Object.keys(pins).forEach(id => add(byId.get(id), 0, 0, true, "Downloaded for later"));
+  if (dl.smart) smartList().forEach(b => add(b, Math.min(P[b.id].f || 0, b.files.length - 1), 0, false, "Smart download"));
   const limit = LIMITS[dl.limit] * GB;
-  let used = 0;
+  let used = 0, total = 0, firstSmart = true, archived = false;
   const want = [];
   for (const e of out) {
+    if (!e.exempt) {
+      // A whole book (from the listener's place on) fits, or it's archived. Only the top book may come down in part.
+      const rest = e.b.files.slice(e.f).reduce((a, f) => a + f.s, 0);
+      if (used + rest > limit && !firstSmart) { e.over = true; e.want = 0; if (commit && P[e.b.id]) { arch[e.b.id] = P[e.b.id].at; archived = true; } continue; }
+      firstSmart = false;
+    }
     // From where the listener is to the end, then the part already heard.
     const fs = e.b.files, order = [];
     for (let i = e.f; i < fs.length; i++) for (let k = i === e.f ? Math.min(e.k, nb(fs[i]) - 1) : 0; k < nb(fs[i]); k++) order.push([fs[i], k]);
@@ -1055,21 +1114,24 @@ function plan() {
     e.want = 0;
     for (const [f, k] of order) {
       const sz = Math.min(BLOCK, f.s - k * BLOCK);
+      // Only smart downloads count towards the limit; the playing book and books kept for later don't.
       if (!e.exempt && used + sz > limit) break;
-      used += sz; e.want += sz; want.push([f, k]);
+      if (!e.exempt) used += sz;
+      total += sz; e.want += sz; want.push([f, k]);
     }
   }
-  return { entries: out, want, used, limit };
+  if (archived) saveDl();
+  return { entries: out, want, used: total, smartUsed: used, limit };
 }
 function schedSync(ms) { clearTimeout(dlTimer); dlTimer = setTimeout(syncDownloads, ms == null ? 1500 : ms); }
 function setDl(m) { dlMsg = m; const el = $("dlMsg"); if (el) el.textContent = m; }
 let lastDraw = 0;
-function drawDl(force) { if (!force && Date.now() - lastDraw < 1500) return; lastDraw = Date.now(); if (view.page === "settings") dlList(); else if (view.b && $("dl")) { const b = byId.get(view.b); if (b && pins[b.id]) $("dl").textContent = dlPct(b) < 100 ? `Downloading ${dlPct(b)}%` : "Downloaded ✓"; } }
+function drawDl(force) { if (!force && Date.now() - lastDraw < 1500) return; lastDraw = Date.now(); if (view.page === "settings") dlList(); else if (view.tab === "downloads" && !view.b && !view.page) downloadsView(); else if (view.b && $("dl")) { const b = byId.get(view.b); if (b && pins[b.id]) $("dl").textContent = dlPct(b) < 100 ? `Downloading ${dlPct(b)}%` : "Downloaded ✓"; } }
 async function syncDownloads() {
   if (!scanData || !("caches" in window)) return;
   const my = ++dlGen;
   const cache = await caches.open("abp-audio");
-  const pl = plan(), wanted = new Map(pl.want.map(([f, k]) => [blkKey(f.id, k), [f, k]]));
+  const pl = plan(true), wanted = new Map(pl.want.map(([f, k]) => [blkKey(f.id, k), [f, k]]));
   have.clear();
   for (const r of await cache.keys()) {
     if (!wanted.has(r.url)) { await cache.delete(r); continue; }
@@ -1107,16 +1169,11 @@ addEventListener("online", () => schedSync(500));
 if (navigator.connection && navigator.connection.addEventListener) navigator.connection.addEventListener("change", () => schedSync(500));
 setInterval(() => { if (!document.hidden || !au.paused) schedSync(0); }, 5 * 60000);
 
+const onPhone = () => [...byId.values()].reduce((a, b) => a + bookHave(b), 0);
 function dlList() {
-  const el = $("dlList"); if (!el) return;
-  const pl = plan(), shownB = pl.entries.slice();
-  books.forEach(b => { if (bookHave(b) > 0 && !shownB.some(e => e.b === b)) shownB.push({ b, why: "Leaving the phone", gone: true }); });
-  $("dlUse").textContent = `${gbText(books.reduce((a, b) => a + bookHave(b), 0) / GB)} on this phone. Smart downloads may use up to ${gbText(LIMITS[dl.limit])}; books you download yourself and the one you're playing don't count towards it.`;
-  el.innerHTML = shownB.length ? shownB.map(e => {
-    const pc = dlPct(e.b), wantPc = Math.min(100, Math.round((e.want || 0) / e.b.total * 100));
-    return `<li style="--g:${gcol(e.b.genre)}"><div><b>${esc(e.b.title)}</b><span class="small">${esc(e.why)} · ${gbText(bookHave(e.b) / GB)} of ${gbText(e.b.total / GB)}${!e.gone && wantPc < 100 ? ` · ${wantPc}% fits the limit` : ""}</span>
-      <span class="prog"><i style="width:${pc}%"></i></span></div>${e.why === "Playing now" ? "" : `<button class="btn" data-rm="${esc(e.b.id)}">Remove</button>`}</li>`;
-  }).join("") : `<li class="small">Nothing downloaded yet. Books you start are downloaded here automatically.</li>`;
+  const el = $("dlUse"); if (!el) return;
+  const pl = plan();
+  el.textContent = `${gbText(onPhone() / GB)} on this phone. Smart downloads use ${gbText(pl.smartUsed / GB)} of ${gbText(LIMITS[dl.limit])}; the book playing and books downloaded for later don't count towards it.`;
 }
 function settingsView() {
   $("bar").hidden = true;
@@ -1127,7 +1184,9 @@ function settingsView() {
     <label class="tg col"><span><b>Space for smart downloads: <span id="oLimV">${gbText(LIMITS[dl.limit])}</span></b></span><input type="range" id="oLim" min="0" max="${LIMITS.length - 1}" step="1" value="${dl.limit}" aria-label="Space for smart downloads"></label>
     <label class="tg"><input type="checkbox" id="oMob" ${dl.mobile ? "checked" : ""}><span><b>Download over mobile data</b><small>Off: downloads wait for Wi-Fi. Playing always works.</small></span></label>
     <p class="small" id="dlMsg">${esc(dlMsg)}</p><p class="small" id="dlUse"></p>
-    <h2>On this phone</h2><ul class="dls" id="dlList"></ul>
+    <p><button class="btn" id="goDl">See all downloads</button></p>
+    <h2>Finished books</h2>
+    <label class="tg"><input type="checkbox" id="oCount" ${opts.countFin ? "checked" : ""}><span><b>Count how many times I finish a book</b><small>Off: a finished book just shows “Finished” and the date.</small></span></label>
     <h2>Fixes to titles and authors</h2><p class="small">${corr.canWrite ? `Your fixes are saved to a shared list in the Audiobooks folder (${esc(CORR_NAME)}), so everyone you share the folder with sees them.` : "Fixes from the folder owner reach everyone. Your own fixes stay on this phone."} ${Object.keys(shared.b).length + Object.keys(shared.mv).length} shared, ${Object.keys(ed.b).length + Object.keys(ed.mv).length} on this phone only.</p>
     <h2>Account</h2><p class="small">Signed in${u && u.email ? " as " + esc(u.email) : ""}. The app can read your Drive${hasFileScope() ? " and save its own fixes file" : ""}; it never changes your audio.</p>
     <p class="small">Downloads ${ls.get("abp.persist", false) ? "are protected from being cleared when the phone runs low on space." : "may be cleared by the browser if the phone runs very low on space."}</p>`;
@@ -1137,14 +1196,62 @@ function settingsView() {
   $("oLim").oninput = e => { dl.limit = +e.target.value; $("oLimV").textContent = gbText(LIMITS[dl.limit]); dlList(); };
   $("oLim").onchange = save;
   $("oMob").onchange = e => { dl.mobile = e.target.checked; save(); };
-  $("dlList").onclick = e => {
-    const r = e.target.closest("[data-rm]"); if (!r) return;
-    const id = r.dataset.rm, P = pos();
-    delete pins[id]; ls.set("abp.pins", pins);
-    if (P[id]) { skip[id] = P[id].at; ls.set("abp.skip", skip); }
-    schedSync(0); setTimeout(dlList, 300);
-  };
+  $("goDl").onclick = () => { view.page = ""; view.b = null; view.tab = "downloads"; saveView(); render(); scrollTo(0, 0); };
+  $("oCount").onchange = e => { opts.countFin = e.target.checked; ls.set("abp.opts", opts); };
   dlList();
+}
+
+/* ---- All downloads: everything on this phone, the smart downloads list, books kept for later, and the archive. ---- */
+function dlRow(b, why, acts) {
+  const col = b.kind === "music" ? `hsl(${hue(b.author)} 40% 45%)` : gcol(b.genre), pc = dlPct(b);
+  return `<li style="--g:${col}"><div><button class="lnk" data-open="${esc(b.id)}"><b>${esc(b.title)}</b></button><span class="small">${esc(b.author)} · ${why}</span>
+    ${acts !== null ? `<span class="prog"><i style="width:${pc}%"></i></span>` : ""}</div><div class="acts">${acts || ""}</div></li>`;
+}
+const sizeText = b => `${gbText(bookHave(b) / GB)} of ${gbText(b.total / GB)}`;
+function downloadsView() {
+  $("bar").hidden = true;
+  const pl = plan(), P = pos();
+  const playing = pl.entries.find(e => e.why === "Playing now");
+  const smart = pl.entries.filter(e => !e.exempt);
+  const later = Object.keys(pins).map(id => byId.get(id)).filter(Boolean).sort((a, b) => coll.compare(sortTitle(a.title), sortTitle(b.title)));
+  const archived = books.filter(b => isArchived(b, P)).sort((a, b) => P[b.id].at - P[a.id].at);
+  const where = b => { const p = P[b.id], u = p && b.units[unitAt(b, p.f, p.t)]; return u ? `${u.label}${b.units.length > 1 ? " of " + b.units.length : ""}` : ""; };
+  const status = b => fin[b.id] ? "Finished" : P[b.id] ? "In progress" : b.kind === "music" ? "Album" : "Not started";
+  $("hd").innerHTML = `${tabs()}<h1>Downloads</h1>
+    <div class="stats"><div><b>${gbText(onPhone() / GB)}</b>on this phone</div><div><b>${gbText(pl.smartUsed / GB)}</b>of ${gbText(LIMITS[dl.limit])} smart</div>
+    <span class="status" id="dlMsg">${esc(dlMsg)}</span><button class="btn" id="opts">Settings</button></div><div style="height:22px"></div>`;
+  let h = "";
+  if (playing) h += `<h2>Playing now</h2><ul class="dls">${dlRow(playing.b, `${status(playing.b)} · ${sizeText(playing.b)}`, "")}</ul>`;
+  h += `<h2>Smart downloads <small>most recently played first</small></h2>`;
+  h += !dl.smart ? `<p class="small">Smart downloads are off in Settings.</p>`
+    : smart.length ? `<ul class="dls">${smart.map(e => dlRow(e.b, e.over ? "Doesn't fit the limit: moves to Archived" : `${where(e.b)} · ${sizeText(e.b)}`,
+        `<button class="btn" data-arch="${esc(e.b.id)}">Remove</button><button class="btn" data-ab="${esc(e.b.id)}">Abandon</button>`)).join("")}</ul>`
+    : `<p class="small">Books you start show up here and download automatically, up to ${gbText(LIMITS[dl.limit])}.</p>`;
+  h += `<h2>Downloaded for later <small>outside the limit</small></h2>`;
+  h += later.length ? `<ul class="dls">${later.map(b => dlRow(b, `${status(b)} · ${sizeText(b)}`, `<button class="btn" data-unpin="${esc(b.id)}">Remove</button>`)).join("")}</ul>`
+    : `<p class="small">Tap Download on a book or album to keep it here.</p>`;
+  h += `<h2>Archived <small>place kept, audio removed</small></h2>`;
+  h += archived.length ? `<ul class="dls">${archived.map(b => dlRow(b, `${where(b)} · last played ${dayText(P[b.id].at)}`,
+        `<button class="btn" data-res="${esc(b.id)}">Resume</button><button class="btn" data-ab="${esc(b.id)}">Abandon</button>`)).join("")}</ul>`
+    : `<p class="small">Books you stop listening to for 60 days, remove by hand, or that no longer fit go here with their place kept.</p>`;
+  $("main").innerHTML = h;
+  $("opts").onclick = () => { view.page = "settings"; render(); scrollTo(0, 0); };
+  $("main").onclick = e => {
+    const t = e.target.closest("button"); if (!t) return;
+    const d = t.dataset, id = d.open || d.arch || d.unpin || d.res || d.ab;
+    if (d.open) return go(id);
+    if (d.ab) return abandon(id);
+    if (d.res) { const b = byId.get(id), p = pos()[id]; if (b && p) { start(id, unitAt(b, p.f, p.t), p.t); schedSync(500); downloadsView(); } return; }
+    if (d.arch) {
+      const p = pos()[id]; if (p) arch[id] = p.at; saveDl(); schedSync(0); downloadsView();
+      return toast("Moved to Archived. Your place is kept.", () => { delete arch[id]; saveDl(); schedSync(0); downloadsView(); });
+    }
+    if (d.unpin) {
+      // Removing by hand also takes a started book off the smart downloads list.
+      const p = pos()[id], wasA = arch[id]; delete pins[id]; if (p && !fin[id]) arch[id] = p.at; saveDl(); schedSync(0); downloadsView();
+      return toast("Removed from this phone.", () => { pins[id] = 1; if (wasA) arch[id] = wasA; else delete arch[id]; saveDl(); schedSync(0); downloadsView(); });
+    }
+  };
 }
 
 /* ================= Player ================= */
@@ -1184,7 +1291,7 @@ function start(bid, ui, tFile) {
     au.addEventListener("loadedmetadata", seekTo);
   } else au.currentTime = t;
   au.play().catch(() => {});
-  labels(); savePos(true, t);
+  savePos(true, t); labels();
 }
 function step(d) { if (!cur) return; const b = byId.get(cur.b), n = cur.u + d; if (n >= 0 && n < b.units.length) start(cur.b, n); }
 function savePos(force, t) {
@@ -1212,6 +1319,14 @@ au.addEventListener("timeupdate", () => {
     try { navigator.mediaSession.setPositionState({ duration: dur, position: Math.min(dur, Math.max(0, rel)), playbackRate: au.playbackRate }); } catch (e) {}
   }
 });
+// A book counts as finished in its last few minutes (closing credits), not only at the very end.
+au.addEventListener("timeupdate", () => {
+  if (!cur || !au.duration) return;
+  const b = byId.get(cur.b), u = unit();
+  if (!b || !u || b.kind === "music" || fin[b.id] || u.f !== b.files.length - 1) return;
+  const left = (u.e != null ? Math.min(u.e, au.duration) : au.duration) - au.currentTime;
+  if (b.units.indexOf(u) === b.units.length - 1 && left <= Math.min(150, au.duration * 0.1)) { markFinished(b.id); if (view.b === b.id) bookView(); }
+});
 au.addEventListener("ended", () => {
   if (!cur) return;
   const b = byId.get(cur.b);
@@ -1223,9 +1338,9 @@ au.addEventListener("ended", () => {
     $("nowC").textContent = "End of album"; cur = null; schedSync(1000);
   } else {
     // Finished: forget the place and let the book's downloads go.
-    const P = pos(); delete P[cur.b]; ls.set("abp.pos", P);
-    fin[cur.b] = Date.now(); delete pins[cur.b]; ls.set("abp.fin", fin); ls.set("abp.pins", pins);
-    $("nowC").textContent = "Finished"; cur = null; schedSync(1000);
+    const id = cur.b, P = pos(); delete P[id]; ls.set("abp.pos", P);
+    markFinished(id); cur = null; $("nowC").textContent = "Finished"; schedSync(1000);
+    if (view.b === id) bookView();
   }
 });
 const ppIcon = () => {
