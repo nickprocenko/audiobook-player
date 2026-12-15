@@ -144,6 +144,21 @@ dialog::backdrop{background:rgba(0,0,0,.55)}
 .dls .lnk{background:none;border:0;padding:0;color:inherit;text-align:left;cursor:pointer;font:inherit}
 .dls .small{display:block}
 .soon{padding:40px 0;max-width:52ch}
+.sug{margin:4px 0 6px}
+.sug-track{position:relative;height:408px;overflow:hidden;touch-action:pan-y;user-select:none;-webkit-user-select:none}
+.sug-c{position:absolute;left:50%;top:0;width:min(78%,330px);transform:translateX(-50%);transition:transform .45s ease,opacity .45s ease;background:var(--panel);border:1px solid var(--line);border-radius:16px;overflow:hidden;display:flex;flex-direction:column;cursor:pointer;box-shadow:0 6px 20px rgba(20,24,40,.12);border-top:6px solid var(--g)}
+.sug-track.drag .sug-c,.sug-track.calm .sug-c{transition:none}
+.sug-cv{width:100%;height:240px;object-fit:cover;display:block;background:color-mix(in srgb,var(--g) 30%,var(--panel));-webkit-user-drag:none;pointer-events:none}
+.sug-in{padding:12px 14px 14px;display:flex;flex-direction:column;gap:3px}
+.sug-why{font-size:13px;font-weight:600;color:color-mix(in srgb,var(--g) 75%,var(--ink));text-transform:none}
+.sug-in b{font-size:18px;line-height:1.25;font-weight:800;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sug-acts{display:flex;gap:8px;align-items:center;margin-top:8px}
+.sug-c:not(.front) .sug-in{visibility:hidden}
+.sug-x{width:44px;height:44px;border-radius:50%;border:1px solid var(--line);background:transparent;color:var(--mute);font-size:16px;cursor:pointer;margin-left:auto}
+.sug-dots{display:flex;justify-content:center;gap:2px;margin-top:6px}
+.sug-dot{width:24px;height:24px;border:0;background:none;padding:0;cursor:pointer;display:flex;align-items:center;justify-content:center}
+.sug-dot::after{content:"";width:8px;height:8px;border-radius:50%;background:var(--line)}
+.sug-dot[aria-current=true]::after{background:var(--acc);width:18px;border-radius:4px}
 .cv.note{display:flex;align-items:center;justify-content:center;font-size:34px;color:color-mix(in srgb,var(--g) 80%,#000)}
 .sv{position:fixed;inset:0;z-index:50;background:#fff;color:#111;display:flex;flex-direction:column;outline:none}
 .sv[hidden]{display:none}

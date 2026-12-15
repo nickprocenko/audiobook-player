@@ -588,6 +588,128 @@ function card(b) {
     <span class="tags"><span class="tag">${esc(b.genre)}</span>${b.series ? `<span class="tag n">${esc(b.series)}${b.num ? " #" + b.num : ""}</span>` : ""}<span class="tag n">${b.units.length > 1 ? b.units.length + " chapters" : "1 track"}</span>${fin[b.id] ? `<span class="tag n">Finished</span>` : p ? `<span class="tag n">${pc}% heard</span>` : ""}${dlPct(b) === 100 ? `<span class="tag n">On phone</span>` : ""}</span>
     ${p ? `<span class="prog"><i style="width:${pc}%"></i></span>` : ""}</span></button>`;
 }
+/* ================= Suggestions =================
+   Up to 10 books a day from the library that haven't been started, picked by simple rules from
+   what's been listened to: the next book in a series, the same author, the same genre, and the season. */
+let sugNo = ls.get("abp.sugNo", {}), sugIdx = 0, sugHeld = false, sugLast = Date.now();
+const today = () => { const d = new Date(); return `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`; };
+const MOODS = [
+  [[9], /\b(horror|ghosts?|gothic|spook\w*|haunt\w*|vampires?|witch\w*|halloween|zombies?|dracula|frankenstein|monsters?|occult|supernatural|dark fantasy)\b/i, "Feeling spooky?"],
+  [[11, 0], /\b(christmas|winter|snow\w*|frost\w*|ice|cozy|holidays?|carol)\b/i, "Something for a winter night?"],
+  [[5, 6, 7], /\b(adventures?|pulp|summer|islands?|beach|treasure|voyages?|expedition)\b/i, "A summer adventure?"],
+  [[2, 3, 4], /\b(spring|gardens?|bloom\w*)\b/i, "Something for spring?"]];
+function sugCands() {
+  const P = pos(), heard = books.filter(b => P[b.id] || fin[b.id]);
+  const lastAt = b => (P[b.id] && P[b.id].at) || fin[b.id] || 0;
+  // Finished books count most, then the ones played most recently.
+  const ref = heard.slice().sort((a, b) => (!!fin[b.id] - !!fin[a.id]) || lastAt(b) - lastAt(a));
+  const month = new Date().getMonth(), mood = MOODS.find(m => m[0].includes(month));
+  const out = [];
+  for (const b of books) {
+    if (P[b.id] || fin[b.id] || sugNo[b.id] || b.kind === "music") continue;
+    let best = null;
+    const take = (s, why) => { if (!best || s > best.s) best = { s, why }; };
+    if (b.series) {
+      const mine = heard.filter(h => h.series && norm(h.series) === norm(b.series));
+      if (mine.length) {
+        const top = Math.max(...mine.map(h => h.num || 0)), next = books.filter(x => x.series && norm(x.series) === norm(b.series) && !P[x.id] && !fin[x.id] && (x.num || 0) > top).sort((x, y) => (x.num || 0) - (y.num || 0))[0];
+        if (next && next.id === b.id) take(100, `Next up in ${b.series}`);
+        else if (!b.num || b.num > top) take(70, `More of ${b.series}`);
+      }
+    }
+    const sa = ref.find(h => norm(h.author) === norm(b.author) && b.author !== "Unknown author");
+    if (sa) take(fin[sa.id] ? 80 : 65, `Because you ${fin[sa.id] ? "finished" : "started"} ${sa.title}`);
+    if (mood && mood[1].test(b.genre + " " + b.title + " " + (b.series || ""))) take(75, mood[2]);
+    const sg = ref.find(h => h.genre === b.genre && b.genre !== "Unsorted");
+    if (sg) take(fin[sg.id] ? 50 : 40, `Because you ${fin[sg.id] ? "finished" : "started"} ${sg.title}`);
+    if (b.added && Date.now() - b.added < 30 * DAY) take(30, "New in your library");
+    take(10, heard.length ? "Something different" : "Start something new");
+    out.push({ b, s: best.s, why: best.why });
+  }
+  return out;
+}
+function sugPicks() {
+  if (!opts.sugg || !books.length || !scanData) return [];
+  const d = today(); let S = ls.get("abp.sug", null);
+  if (!S || S.d !== d) {
+    // Chosen once a day: the best reasons first, mixed a little by the day so equal scores rotate,
+    // and no more than two books by one author.
+    const c = sugCands().sort((x, y) => (y.s + (parseInt(hash(d + x.b.id), 36) % 9)) - (x.s + (parseInt(hash(d + y.b.id), 36) % 9)));
+    const per = {}, picks = [];
+    for (const x of c) { const a = norm(x.b.author); if ((per[a] || 0) >= 2) continue; per[a] = (per[a] || 0) + 1; picks.push({ id: x.b.id, why: x.why }); if (picks.length >= 10) break; }
+    S = { d, p: picks }; ls.set("abp.sug", S); sugIdx = 0;
+  }
+  const P = pos();
+  return S.p.filter(x => byId.has(x.id) && !P[x.id] && !fin[x.id] && !sugNo[x.id]).map(x => ({ b: byId.get(x.id), why: x.why }));
+}
+const calm = () => matchMedia("(prefers-reduced-motion:reduce)").matches;
+function sugHTML(ps) {
+  if (!ps.length) return "";
+  sugIdx = ((sugIdx % ps.length) + ps.length) % ps.length;
+  return `<section class="sug" id="sug" aria-roledescription="carousel" aria-label="Suggested books"><h2>Suggested for you <small>${ps.length} today</small></h2>
+    <div class="sug-track" id="sugT">${ps.map(({ b, why }, i) => `<div class="sug-c" data-i="${i}" data-sb="${esc(b.id)}" style="--g:${gcol(b.genre)}" role="group" aria-roledescription="slide" aria-label="${i + 1} of ${ps.length}">
+      ${coverImg(b, "sug-cv")}<div class="sug-in"><span class="sug-why">${esc(why)}</span><b>${esc(b.title)}</b><span class="meta">${esc(b.author)}${b.year ? " · " + b.year : ""}</span>
+      <span class="sug-acts"><button class="btn pri sug-play" data-sp="${esc(b.id)}">Play</button><button class="sug-x" data-sx="${esc(b.id)}" aria-label="Not interested in ${esc(b.title)}" title="Not interested">✕</button></span></div></div>`).join("")}</div>
+    ${ps.length > 1 ? `<div class="sug-dots" role="tablist">${ps.map((_, i) => `<button class="sug-dot" data-d="${i}" aria-label="Suggestion ${i + 1}"></button>`).join("")}</div>` : ""}</section>`;
+}
+function sugLayout(dx) {
+  const T = $("sugT"); if (!T) return;
+  const cs = [...T.children], n = cs.length, w = T.clientWidth || 1;
+  cs.forEach((c, i) => {
+    let o = i - sugIdx; if (n > 2) { if (o > n / 2) o -= n; if (o < -n / 2) o += n; }
+    const x = o + (dx || 0) / (w * 0.62), a = Math.abs(x);
+    c.style.transform = `translateX(calc(-50% + ${x * 62}%)) scale(${Math.max(0.7, 1 - a * 0.24)})`;
+    c.style.opacity = a > 1.6 ? 0 : String(Math.max(0.35, 1 - a * 0.6));
+    c.style.zIndex = String(10 - Math.round(a * 2));
+    c.style.pointerEvents = a > 1.6 ? "none" : "";
+    c.classList.toggle("front", o === 0);
+    c.setAttribute("aria-hidden", o === 0 ? "false" : "true");
+    c.querySelectorAll("button").forEach(x => x.tabIndex = o === 0 ? 0 : -1);
+  });
+  document.querySelectorAll(".sug-dot").forEach((d, i) => d.setAttribute("aria-current", i === sugIdx ? "true" : "false"));
+}
+function sugGo(i, n) { sugIdx = ((i % n) + n) % n; sugLast = Date.now(); sugLayout(); }
+// Auto-advance: one steady timer, so redraws of the library don't restart the count. It only counts
+// while at least half the carousel is on screen, nobody is touching it, and motion is welcome.
+setInterval(() => {
+  const T = $("sugT"), n = T ? T.children.length : 0, r = T && T.getBoundingClientRect();
+  const seen = r && r.height && Math.min(r.bottom, innerHeight) - Math.max(r.top, 0) >= r.height / 2;
+  if (!seen || n < 2 || sugHeld || calm() || document.visibilityState !== "visible" || $("dlg").open) { sugLast = Date.now(); return; }
+  if (Date.now() - sugLast >= 8000) sugGo(sugIdx + 1, n);
+}, 500);
+function sugWire() {
+  const S = $("sug"), T = $("sugT"); if (!S) return;
+  const n = T.children.length; sugLayout();
+  T.classList.toggle("calm", calm());
+  let x0 = null, y0 = 0, dx = 0, moved = false, lock = null, t0 = 0;
+  T.addEventListener("pointerdown", e => { sugHeld = true; t0 = Date.now(); x0 = e.clientX; y0 = e.clientY; dx = 0; moved = false; lock = null; T.classList.add("drag"); });
+  T.addEventListener("pointermove", e => {
+    if (x0 == null) return; const ddx = e.clientX - x0, ddy = e.clientY - y0;
+    if (!lock && (Math.abs(ddx) > 8 || Math.abs(ddy) > 8)) lock = Math.abs(ddx) > Math.abs(ddy) ? "x" : "y";
+    if (lock !== "x") return; moved = true; dx = ddx; sugLayout(dx);
+  });
+  const end = () => {
+    if (x0 == null) return; T.classList.remove("drag");
+    if (moved && Math.abs(dx) > Math.min(60, T.clientWidth * 0.15)) sugGo(sugIdx + (dx < 0 ? 1 : -1), n); else sugLayout();
+    x0 = null; setTimeout(() => { sugHeld = false; }, 1200);
+  };
+  T.addEventListener("pointerup", end); T.addEventListener("pointercancel", end); T.addEventListener("pointerleave", end);
+  T.addEventListener("click", e => {
+    // A swipe, or a long press held to stop it moving, is not a tap.
+    if (moved || Date.now() - t0 > 700) { moved = false; e.stopPropagation(); return; }
+    const c = e.target.closest(".sug-c"); if (!c) return; e.stopPropagation();
+    const id = c.dataset.sb;
+    if (e.target.closest("[data-sx]")) {
+      sugNo[id] = Date.now(); ls.set("abp.sugNo", sugNo); libraryView();
+      return toast("Won't suggest that again.", () => { delete sugNo[id]; ls.set("abp.sugNo", sugNo); if (!view.b && !view.page && view.tab === "audio") libraryView(); });
+    }
+    if (!c.classList.contains("front")) return sugGo(+c.dataset.i, n);
+    if (e.target.closest("[data-sp]")) { start(id, 0); return go(id); }
+    go(id);
+  });
+  S.querySelectorAll(".sug-dot").forEach(d => d.onclick = e => { e.stopPropagation(); sugGo(+d.dataset.d, n); });
+  S.addEventListener("keydown", e => { if (e.key === "ArrowRight") sugGo(sugIdx + 1, n); else if (e.key === "ArrowLeft") sugGo(sugIdx - 1, n); });
+}
 function libraryView() {
   const r = shown(), authors = new Set(books.map(b => b.author)), genres = new Set(books.map(b => b.genre));
   $("hd").innerHTML = `${tabs()}<h1>Audiobooks</h1>
@@ -609,10 +731,12 @@ function libraryView() {
   $("opts").onclick = () => { view.page = "settings"; render(); scrollTo(0, 0); };
   if (!books.length) { $("main").innerHTML = `<p class="msg">${scanData ? "No audiobooks found in the folder yet." : "Reading the Drive folder…"}</p>`; return; }
   const P = pos(), cont = books.filter(b => P[b.id]).sort((a, b) => P[b.id].at - P[a.id].at).slice(0, 4);
-  let h = cont.length && !view.q && !view.g && view.srt !== "recent" && view.grp !== "status" ? `<h2>Continue listening</h2><div class="grid">${cont.map(card).join("")}</div>` : "";
+  let h = !view.q && !view.g ? sugHTML(sugPicks()) : "";
+  h += cont.length && !view.q && !view.g && view.srt !== "recent" && view.grp !== "status" ? `<h2>Continue listening</h2><div class="grid">${cont.map(card).join("")}</div>` : "";
   if (!r.length) h += `<p class="msg">No books match “${esc(view.q)}”${view.g ? " in " + esc(view.g) : ""}.</p>`;
   else h += shelves(r).map(({ name, books: bs }) => `<h2>${view.grp === "genre" ? `<i style="width:12px;height:12px;border-radius:50%;background:${gcol(name)};display:inline-block"></i>` : ""}${esc(name)} <small>${bs.length} ${bs.length > 1 ? "books" : "book"}</small></h2><div class="grid">${bs.map(card).join("")}</div>`).join("");
   $("main").innerHTML = h;
+  sugWire();
 }
 /* ================= Other media folders =================
    Each media type has its own Drive folder. Files are listed with their subfolder ("Bach/Cello Suites"). */
@@ -1053,7 +1177,7 @@ let dl = Object.assign({ smart: true, limit: 2, mobile: false }, ls.get("abp.dl"
 // pins: kept on purpose ("download for later", outside the limit). fin: finished, with the date.
 // arch: archived, keyed to the place's time then: the place is kept, the audio isn't, nothing downloads again until the book is played.
 let pins = ls.get("abp.pins", {}), fin = ls.get("abp.fin", {}), arch = ls.get("abp.arch", ls.get("abp.skip", {}));
-let finN = ls.get("abp.finN", {}), opts = Object.assign({ countFin: false }, ls.get("abp.opts", {}));
+let finN = ls.get("abp.finN", {}), opts = Object.assign({ countFin: false, sugg: true }, ls.get("abp.opts", {}));
 const DAY = 864e5, STALE = 60 * DAY;
 const saveDl = () => { ls.set("abp.pins", pins); ls.set("abp.fin", fin); ls.set("abp.arch", arch); ls.set("abp.finN", finN); };
 // Started, not finished, and either put away by hand, pushed past the limit, or not played for 60 days.
@@ -1187,6 +1311,9 @@ function settingsView() {
     <p><button class="btn" id="goDl">See all downloads</button></p>
     <h2>Finished books</h2>
     <label class="tg"><input type="checkbox" id="oCount" ${opts.countFin ? "checked" : ""}><span><b>Count how many times I finish a book</b><small>Off: a finished book just shows “Finished” and the date.</small></span></label>
+    <h2>Suggestions</h2>
+    <label class="tg"><input type="checkbox" id="oSug" ${opts.sugg ? "checked" : ""}><span><b>Suggest books to start</b><small>Up to 10 a day at the top of Audiobooks, picked from books you haven't started.</small></span></label>
+    ${Object.keys(sugNo).length ? `<p><button class="btn" id="sugReset">Bring back ${Object.keys(sugNo).length} dismissed ${Object.keys(sugNo).length > 1 ? "books" : "book"}</button></p>` : ""}
     <h2>Fixes to titles and authors</h2><p class="small">${corr.canWrite ? `Your fixes are saved to a shared list in the Audiobooks folder (${esc(CORR_NAME)}), so everyone you share the folder with sees them.` : "Fixes from the folder owner reach everyone. Your own fixes stay on this phone."} ${Object.keys(shared.b).length + Object.keys(shared.mv).length} shared, ${Object.keys(ed.b).length + Object.keys(ed.mv).length} on this phone only.</p>
     <h2>Account</h2><p class="small">Signed in${u && u.email ? " as " + esc(u.email) : ""}. The app can read your Drive${hasFileScope() ? " and save its own fixes file" : ""}; it never changes your audio.</p>
     <p class="small">Downloads ${ls.get("abp.persist", false) ? "are protected from being cleared when the phone runs low on space." : "may be cleared by the browser if the phone runs very low on space."}</p>`;
@@ -1198,6 +1325,8 @@ function settingsView() {
   $("oMob").onchange = e => { dl.mobile = e.target.checked; save(); };
   $("goDl").onclick = () => { view.page = ""; view.b = null; view.tab = "downloads"; saveView(); render(); scrollTo(0, 0); };
   $("oCount").onchange = e => { opts.countFin = e.target.checked; ls.set("abp.opts", opts); };
+  $("oSug").onchange = e => { opts.sugg = e.target.checked; ls.set("abp.opts", opts); };
+  if ($("sugReset")) $("sugReset").onclick = () => { sugNo = {}; ls.set("abp.sugNo", sugNo); ls.set("abp.sug", null); settingsView(); toast("Dismissed books can be suggested again."); };
   dlList();
 }
 
