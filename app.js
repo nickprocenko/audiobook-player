@@ -1604,6 +1604,7 @@ function settingsView() {
     <h2>Suggestions</h2>
     <label class="tg"><input type="checkbox" id="oSug" ${opts.sugg ? "checked" : ""}><span><b>Suggest books to start</b><small>Up to 10 a day at the top of Audiobooks, picked from books you haven't started.</small></span></label>
     ${Object.keys(sugNo).length ? `<p><button class="btn" id="sugReset">Bring back ${Object.keys(sugNo).length} dismissed ${Object.keys(sugNo).length > 1 ? "books" : "book"}</button></p>` : ""}
+    <h2>Lock screen controls</h2><p class="small" id="msInfo">${!("mediaSession" in navigator) ? "This browser doesn't offer lock-screen controls. Try Chrome." : msLast ? `Last button pressed on the lock screen, notification or headphones: <b>${esc(MS_NAMES[msLast.a] || msLast.a)}</b>, ${esc(new Date(msLast.at).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }))}.` : "No lock-screen, notification or headphone button has reached the app yet. If the buttons there don't respond, play a book, press one, then check here."}</p>
     <h2>Fixes to titles and authors</h2><p class="small">${corr.canWrite ? `Your fixes are saved to a shared list in the Audiobooks folder (${esc(CORR_NAME)}), so everyone you share the folder with sees them.` : "Fixes from the folder owner reach everyone. Your own fixes stay on this phone."} ${Object.keys(shared.b).length + Object.keys(shared.mv).length} shared, ${Object.keys(ed.b).length + Object.keys(ed.mv).length} on this phone only.</p>
     <h2>Account</h2><p class="small">Signed in${u && u.email ? " as " + esc(u.email) : ""}. The app can read your Drive${hasFileScope() ? " and save its own fixes file" : ""}; it never changes your audio.</p>
     <p class="small">Downloads ${ls.get("abp.persist", false) ? "are protected from being cleared when the phone runs low on space." : "may be cleared by the browser if the phone runs very low on space."}</p>`;
@@ -1828,13 +1829,27 @@ $("spd").value = String(ls.get("abp.spd", "1"));
 $("spd").onchange = e => { const b = cur && byId.get(cur.b); if (!(b && b.kind === "music")) au.playbackRate = +e.target.value; ls.set("abp.spd", e.target.value); };
 function sleepLabel() { $("sleepL").textContent = sleepEnd ? "Sleep: end of chapter" : sleepAt ? "Sleep in " + fmt((sleepAt - Date.now()) / 1000) : ""; }
 $("slp").onchange = e => { const v = +e.target.value; sleepEnd = v === -1; sleepAt = v > 0 ? Date.now() + v * 60000 : 0; sleepLabel(); };
-// Lock-screen and headphone controls.
+// Lock-screen, notification-shade and headphone controls.
+// Each press is noted (Settings shows the last one), so a phone can show whether its buttons reach the app.
+let msLast = ls.get("abp.msLast", null);
+const MS_NAMES = { play: "Play", pause: "Pause", stop: "Stop", seekbackward: "Back", seekforward: "Forward", previoustrack: "Previous chapter", nexttrack: "Next chapter", seekto: "Scrub" };
+const msNote = a => { msLast = { a, at: Date.now() }; ls.set("abp.msLast", msLast); };
+const msState = v => { try { navigator.mediaSession.playbackState = v; } catch (e) {} };
+// Play from the lock screen. If the stream broke while the phone was locked (a dropped connection),
+// start it again from the same place rather than doing nothing.
+function msPlay() {
+  if (!cur) { const last = Object.entries(pos()).sort((x, y) => y[1].at - x[1].at)[0], b = last && byId.get(last[0]); if (b && !fin[b.id]) start(b.id, unitAt(b, last[1].f, last[1].t), last[1].t); return; }
+  msState("playing");
+  if (au.error || !au.getAttribute("src")) { const b = byId.get(cur.b), t = au.currentTime || (pos()[cur.b] || {}).t || 0; au.dataset.file = ""; return start(cur.b, b ? unitAt(b, (b.units[cur.u] || {}).f || 0, t) : cur.u, t); }
+  au.play().catch(() => { msState("paused"); });
+}
 if ("mediaSession" in navigator) {
   const m = navigator.mediaSession;
-  [["play", () => { if (cur) au.play().catch(() => {}); }], ["pause", () => au.pause()], ["stop", () => au.pause()],
+  const wrap = (a, f) => d => { msNote(a); f(d); };
+  [["play", msPlay], ["pause", () => { msState("paused"); au.pause(); }], ["stop", () => { msState("paused"); au.pause(); }],
    ["seekbackward", d => skipBy(-((d && d.seekOffset) || 30))], ["seekforward", d => skipBy((d && d.seekOffset) || 30)], ["previoustrack", () => $("prev").click()], ["nexttrack", () => step(1)],
    ["seekto", d => { const u = unit(); if (!u || d.seekTime == null) return; const t = u.s + d.seekTime; if (d.fastSeek && au.fastSeek) au.fastSeek(t); else au.currentTime = t; }]]
-    .forEach(([a, f]) => { try { m.setActionHandler(a, f); } catch (e) {} });
+    .forEach(([a, f]) => { try { m.setActionHandler(a, wrap(a, f)); } catch (e) {} });
 }
 addEventListener("pagehide", () => savePos());
 document.addEventListener("visibilitychange", () => { if (document.hidden) savePos(); });
