@@ -502,7 +502,7 @@ const GROUPS = [["genre", "Genre"], ["year", "Release date"], ["author", "Author
 const SORTS = [["az", "Title A to Z"], ["za", "Title Z to A"], ["recent", "Recently played"], ["added", "Recently added"]];
 if (!GROUPS.some(g => g[0] === view.grp)) view.grp = "author";
 if (!SORTS.some(x => x[0] === view.srt)) view.srt = "az";
-const saveView = () => ls.set("abp.view", { q: view.q, g: view.g, grp: view.grp, srt: view.srt, tab: view.tab });
+const saveView = () => ls.set("abp.view", { q: view.q, g: view.g, grp: view.grp, srt: view.srt, tab: view.tab, fg: view.fg });
 let status = "";
 function setStatus(s) { status = s; const el = $("status"); if (el) el.textContent = s; }
 
@@ -555,17 +555,12 @@ document.addEventListener("click", e => {
   if (sb) {
     // Closing search also clears it.
     if (view.panel === "search" || qOf()) { view.panel = ""; setQ(""); } else view.panel = "search";
-  } else view.panel = view.panel === "filter" ? "" : "filter";
+  } else { view.panel = view.panel === "filter" ? "" : "filter"; fsel.clear(); }
   render();
-  // The bar sits under the bookshelf: bring it into view when it opens.
-  const bar = $("bar"), inp = document.querySelector("#slot input[type=search], #bar input[type=search]");
+  // The slot lies over the covers: if they're scrolled out of sight, bring it into view.
+  const sl = $("slot"), inp = document.querySelector("#slot input[type=search]");
   if (inp && view.panel === "search") inp.focus({ preventScroll: true });
-  const off = () => { const r = bar.getBoundingClientRect(); return r.bottom > innerHeight ? r.bottom - innerHeight + 8 : r.top < 0 ? r.top : 0; };
-  if (view.panel && !bar.hidden) requestAnimationFrame(() => {
-    const d = off(); if (d) scrollBy({ top: d, behavior: calm() ? "auto" : "smooth" });
-    // The page can still settle a little (covers, details) while it scrolls: check again once it's done.
-    setTimeout(() => { if (!bar.hidden) { const e = off(); if (e) scrollBy({ top: e }); } }, 600);
-  });
+  if (sl && view.panel) { const r = sl.getBoundingClientRect(); const d = r.top < 0 ? r.top - 8 : r.bottom > innerHeight ? r.bottom - innerHeight + 8 : 0; if (d) scrollBy({ top: d, behavior: calm() ? "auto" : "smooth" }); }
 });
 document.addEventListener("keydown", e => {
   if (e.key === "Escape" && e.target.matches && e.target.matches("#slot input[type=search], #bar input[type=search]")) { view.panel = ""; setQ(""); render(); }
@@ -910,25 +905,38 @@ function spine(b, i) {
   return `<button class="sp" data-b="${esc(b.id)}" title="${esc(b.title + " — " + b.author)}" aria-label="${esc(b.title + ", " + b.author)}" style="height:${h}px;--g:${colOf(b)}">
     ${b.cover ? `<img class="sp-art v${v}" src="${esc(b.cover)}" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.replaceWith(Object.assign(document.createElement('i'),{className:'sp-band'}))">` : `<i class="sp-band"></i>`}<span class="sp-t">${esc(b.title)}</span></button>`;
 }
-// Filter panel: one section per group, every item with a switch (on = shown on the shelf and in search).
-function filterPanel() {
-  const sec = FGROUPS.map(([g, label]) => {
-    const m = new Map(); books.forEach(b => { const k = keyOf(g, b); m.set(k, (m.get(k) || 0) + 1); });
-    const ST = ["In progress", "Not started", "Finished"];
-    const ks = [...m.keys()].sort((a, b) => g === "status" ? ST.indexOf(a) - ST.indexOf(b) : g === "year" ? coll.compare(b, a) : g === "author" ? coll.compare(lastName(a), lastName(b)) || coll.compare(a, b) : coll.compare(sortTitle(a), sortTitle(b)));
-    const nh = Object.keys(hide[g] || {}).filter(k => m.has(k)).length;
-    return `<details class="fgrp" data-g="${g}"><summary><b>${label}</b> <small>${ks.length} · ${nh ? `${nh} hidden` : "all shown"}</small></summary>
-      <div class="fall"><button class="lnk" data-hall="${g}" data-v="show">Show all</button><button class="lnk" data-hall="${g}" data-v="hide">Hide all</button></div>
-      <ul class="flist">${ks.map(k => { const on = !(hide[g] && hide[g][k]); return `<li><button class="fsw" role="switch" aria-checked="${on}" data-hg="${g}" data-hk="${esc(k)}"><i class="fdot" style="background:${keyCol(g, k)}"></i><span class="fn">${esc(k)}</span><small>${m.get(k)}</small><span class="sw" aria-hidden="true"></span></button></li>`; }).join("")}</ul></details>`;
-  }).join("");
-  return `<div class="fpan" id="fpan"><p class="small fhelp">Switch items off to hide their books from the shelf and from search.</p>${sec}</div>`;
+// Filter panel: the groups stacked down the left; the chosen group's items as one row of coloured chips
+// that swipes sideways. Hold a chip to start selecting, tap more, then Hide (or Show) them together.
+// A hidden chip is faint; tapping it shows it again.
+let fsel = new Set(); // chips selected in the open group
+function fItems(g) {
+  const m = new Map(); books.forEach(b => { const k = keyOf(g, b); m.set(k, (m.get(k) || 0) + 1); });
+  const ST = ["In progress", "Not started", "Finished"];
+  const ks = [...m.keys()].sort((a, b) => g === "status" ? ST.indexOf(a) - ST.indexOf(b) : g === "year" ? coll.compare(b, a) : g === "author" ? coll.compare(lastName(a), lastName(b)) || coll.compare(a, b) : coll.compare(sortTitle(a), sortTitle(b)));
+  return { m, ks };
 }
-// Search and filter open in a slot at the top, above the covers.
+function filterPanel() {
+  const fg = FGROUPS.some(([g]) => g === view.fg) ? view.fg : "genre";
+  const groups = FGROUPS.map(([g, label]) => {
+    const { m } = fItems(g), nh = Object.keys(hide[g] || {}).filter(k => m.has(k)).length;
+    return `<button class="fgb${g === fg ? " on" : ""}" data-fg="${g}" aria-pressed="${g === fg}"><b>${label}</b>${nh ? `<small>${nh} hidden</small>` : ""}</button>`;
+  }).join("");
+  const { m, ks } = fItems(fg), nh = Object.keys(hide[fg] || {}).filter(k => m.has(k)).length;
+  const chips = ks.map(k => { const off = !!(hide[fg] && hide[fg][k]), sel = fsel.has(k);
+    return `<button class="fchip${off ? " off" : ""}${sel ? " sel" : ""}" data-hg="${fg}" data-hk="${esc(k)}" style="--g:${keyCol(fg, k)}" aria-pressed="${sel}" aria-label="${esc(k)}, ${m.get(k)} ${m.get(k) > 1 ? "books" : "book"}${off ? ", hidden" : ""}">${esc(k)} <small>${m.get(k)}</small></button>`; }).join("");
+  const label = FGROUPS.find(([g]) => g === fg)[1];
+  const foot = fsel.size ? `<div class="fbar"><span>${fsel.size} selected</span><button class="fact pri" data-fact="hide">Hide</button><button class="fact" data-fact="show">Show</button><button class="fact" data-fact="cancel">Cancel</button></div>`
+    : `<p class="fhelp">Hold a chip to select it. Faint chips are hidden: tap one to show it.</p>`;
+  return `<div class="fpan" id="fpan"><div class="fgs">${groups}</div><div class="fmain">
+    <div class="fhd"><b>${label}</b> <small>${ks.length} · ${nh ? `${nh} hidden` : "all shown"}</small><span class="fall"><button class="lnk" data-hall="${fg}" data-v="show">Show all</button><button class="lnk" data-hall="${fg}" data-v="hide">Hide all</button></span></div>
+    <div class="fchips" id="fchips">${chips}</div>${foot}</div></div>`;
+}
+// Search and filter open in a slot laid over the covers, at a fixed height, so nothing below moves.
 function libSlot() {
   const showS = view.panel === "search" || !!view.q, showF = view.panel === "filter";
   if (!showS && !showF) return "";
-  return `<div class="slot" id="slot">${showS ? `<div class="row"><input type="search" id="q" placeholder="Search title, author, series or genre" aria-label="Search" value="${esc(view.q)}"></div>` : ""}
-    ${showF ? `<div class="row${showS ? " gap" : ""}"><label class="lab">Group by <select id="grp">${GROUPS.map(([v, t]) => `<option value="${v}">${t}</option>`).join("")}</select></label>
+  return `<div class="slot ov${showF ? " full" : ""}" id="slot">${showS ? `<div class="row"><input type="search" id="q" placeholder="Search title, author, series or genre" aria-label="Search" value="${esc(view.q)}"></div>` : ""}
+    ${showF ? `<div class="row frow"><label class="lab">Group by <select id="grp">${GROUPS.map(([v, t]) => `<option value="${v}">${t}</option>`).join("")}</select></label>
     <label class="lab">Sort by <select id="srt">${SORTS.map(([v, t]) => `<option value="${v}">${t}</option>`).join("")}</select></label></div>
     ${filterPanel()}` : ""}</div>`;
 }
@@ -938,8 +946,7 @@ function libraryView() {
   $("hd").innerHTML = `${tabs()}<h1>Audiobooks</h1>
     <div class="stats"><div><b>${books.length}</b>books</div><div><b>${authors.size}</b>authors</div><div><b>${genres.size}</b>genres</div>
     <span class="status" id="status">${esc(status)}</span>${tools("rf", "Check Drive for new books", true)}</div>
-    ${libSlot()}
-    <div class="case">${!view.q ? sugHTML(sugItems()) : sugHTML([])}<div class="plank top-board"></div>
+    <div class="case">${libSlot()}${sugHTML(sugItems()) || (view.panel || view.q ? `<div class="sug-ph"></div>` : "")}<div class="plank top-board"></div>
     <div class="shelfwrap"><div class="shelf" aria-label="Bookshelf">${r.length ? r.map((b, i) => spine(b, i)).join("") : `<span class="empty-shelf">No books match.</span>`}</div></div>
     <div class="plank"></div></div>`;
   const W = document.querySelector(".shelfwrap");
@@ -1303,23 +1310,49 @@ function pullOff(sp) {
   const done = () => { pulling = false; go(id); };
   a.onfinish = done; a.oncancel = done;
 }
+// Redraw after a filter change, keeping the page and the chip row where they were.
+function redrawFilter(newGroup) {
+  const y = scrollY, cx = newGroup ? 0 : ($("fchips") || {}).scrollLeft || 0;
+  saveView(); libraryView(); if ($("fchips")) $("fchips").scrollLeft = cx; scrollTo(0, y);
+}
+// Hold a chip (half a second, without sliding the row) to start selecting.
+let fHeld = false, fHold = null;
+document.addEventListener("pointerdown", e => {
+  const c = e.target.closest && e.target.closest(".fchip"); if (!c) return;
+  fHeld = false; // a new press: the last hold's click has been and gone
+  const x0 = e.clientX, y0 = e.clientY;
+  const stop = () => { clearTimeout(fHold); document.removeEventListener("pointermove", mv); document.removeEventListener("pointerup", stop); document.removeEventListener("pointercancel", stop); };
+  const mv = ev => { if (Math.abs(ev.clientX - x0) > 8 || Math.abs(ev.clientY - y0) > 8) stop(); };
+  document.addEventListener("pointermove", mv); document.addEventListener("pointerup", stop); document.addEventListener("pointercancel", stop);
+  clearTimeout(fHold);
+  fHold = setTimeout(() => { stop(); fHeld = true; fsel.add(c.dataset.hk); if (navigator.vibrate) try { navigator.vibrate(15); } catch (er) {} redrawFilter(); }, 500);
+});
+document.addEventListener("contextmenu", e => { if (e.target.closest && e.target.closest(".fchip")) e.preventDefault(); });
 function go(id) {
   view.b = id; view.page = "";
   try { history.replaceState(null, "", id ? "#" + id : location.pathname); } catch (e) {}
   render(); scrollTo(0, 0);
 }
 document.addEventListener("click", e => {
+  const fgb = e.target.closest("[data-fg]");
+  if (fgb) { view.fg = fgb.dataset.fg; fsel.clear(); return redrawFilter(true); }
   const hs = e.target.closest("[data-hg]");
   if (hs) {
-    // A switch in the filter panel: shown (on) or hidden (off) on the shelf and in search.
-    const g = hs.dataset.hg, k = hs.dataset.hk; hide[g] = hide[g] || {};
-    if (hide[g][k]) delete hide[g][k]; else hide[g][k] = 1;
-    if (!Object.keys(hide[g]).length) delete hide[g];
-    ls.set("abp.hide", hide); const y = scrollY, open = [...document.querySelectorAll(".fgrp[open]")].map(d => d.dataset.g), sc = ($("fpan") || {}).scrollTop || 0;
-    libraryView(); document.querySelectorAll(".fgrp").forEach(d => { if (open.includes(d.dataset.g)) d.open = true; }); if ($("fpan")) $("fpan").scrollTop = sc; scrollTo(0, y); return;
+    if (fHeld) { fHeld = false; return; } // the hold already selected it
+    const g = hs.dataset.hg, k = hs.dataset.hk;
+    if (fsel.size) { fsel.has(k) ? fsel.delete(k) : fsel.add(k); return redrawFilter(); }
+    if (hide[g] && hide[g][k]) { delete hide[g][k]; if (!Object.keys(hide[g]).length) delete hide[g]; ls.set("abp.hide", hide); return redrawFilter(); }
+    const h = document.querySelector("#fpan .fhelp"); if (h) { h.classList.remove("nudge"); void h.offsetWidth; h.classList.add("nudge"); }
+    return;
+  }
+  const fa = e.target.closest("[data-fact]");
+  if (fa) {
+    const a = fa.dataset.fact, g = FGROUPS.some(([x]) => x === view.fg) ? view.fg : "genre";
+    if (a !== "cancel") { hide[g] = hide[g] || {}; fsel.forEach(k => { if (a === "hide") hide[g][k] = 1; else delete hide[g][k]; }); if (!Object.keys(hide[g]).length) delete hide[g]; ls.set("abp.hide", hide); }
+    fsel.clear(); return redrawFilter();
   }
   const ha = e.target.closest("[data-hall]");
-  if (ha) { const g = ha.dataset.hall; if (ha.dataset.v === "show") delete hide[g]; else { hide[g] = {}; books.forEach(b => hide[g][keyOf(g, b)] = 1); } ls.set("abp.hide", hide); const open = [...document.querySelectorAll(".fgrp[open]")].map(d => d.dataset.g); libraryView(); document.querySelectorAll(".fgrp").forEach(d => { if (open.includes(d.dataset.g)) d.open = true; }); return; }
+  if (ha) { const g = ha.dataset.hall; if (ha.dataset.v === "show") delete hide[g]; else { hide[g] = {}; books.forEach(b => hide[g][keyOf(g, b)] = 1); } ls.set("abp.hide", hide); fsel.clear(); return redrawFilter(); }
   const sp = e.target.closest(".sp");
   if (sp) return pullOff(sp);
   const sc = e.target.closest(".card[data-s]"); if (sc) return openScore(sc.dataset.s);
@@ -1767,6 +1800,16 @@ $("fold").onclick = e => { e.stopPropagation(); setMini(!mini); };
 $("mpp").onclick = e => { e.stopPropagation(); playPause(); };
 // In the mini bar, a tap anywhere but play/pause opens the full player.
 $("deck").addEventListener("click", e => { if (mini && !e.target.closest("#mpp,#fold")) { e.stopPropagation(); setMini(false); } }, true);
+// Moving the page (scrolling, swiping the shelf or the covers) folds the full player down to the
+// mini bar, so it never sits over what you're looking at. A tap on the bar opens it again.
+let mvT = null;
+const foldOnMove = () => { if (!mini && !$("deck").hidden) setMini(true); };
+document.addEventListener("touchstart", e => { mvT = e.target.closest("#deck,.sv") ? null : { x: e.touches[0].clientX, y: e.touches[0].clientY }; }, { passive: true, capture: true });
+document.addEventListener("touchmove", e => {
+  if (!mvT) return; const t = e.touches[0];
+  if (Math.hypot(t.clientX - mvT.x, t.clientY - mvT.y) > 24) { mvT = null; foldOnMove(); }
+}, { passive: true, capture: true });
+document.addEventListener("wheel", e => { if (!e.target.closest("#deck,.sv") && Math.abs(e.deltaY) + Math.abs(e.deltaX) > 4) foldOnMove(); }, { passive: true, capture: true });
 // Swipe up to expand, swipe down on the top row to minimize.
 let swY = null;
 $("deck").addEventListener("touchstart", e => { swY = e.target.closest("#seek,select") ? null : e.touches[0].clientY; }, { passive: true });
