@@ -748,7 +748,6 @@ function sugHTML(ps) {
   sugIdx = ((sugIdx % ps.length) + ps.length) % ps.length;
   return `<section class="sug" id="sug" aria-roledescription="carousel" aria-label="Books for you">
     <div class="sug-in" id="sugIn" aria-live="polite"></div>
-    ${ps.length > 1 ? `<div class="sug-dots" role="tablist">${ps.map((x, i) => `<button class="sug-dot" data-d="${i}" aria-label="${esc(x.b.title)}"></button>`).join("")}</div>` : `<div class="sug-dots"></div>`}
     <div class="sug-track" id="sugT">${normalSlides()}</div></section>`;
 }
 const gTag = b => `<span class="sug-g" style="--g:${gcol(b.genre)}">${esc(b.genre)}</span>`;
@@ -765,7 +764,13 @@ function sugInfo() {
   const b = it.b, p = pos()[b.id];
   el.innerHTML = `<span class="sug-why">${esc(it.why)}</span><b>${esc(b.title)}</b><span class="meta">${esc(b.author)}${b.year ? " · " + b.year : ""}</span>
     <span class="sug-sub">${gTag(b)}${it.desc ? `<span>${esc(it.desc)}</span>` : p && !fin[b.id] ? `<span>${pct(b)}% heard</span>` : ""}</span>
-    <span class="sug-acts"><button class="btn pri sug-play" data-sp="${esc(b.id)}">${p && !fin[b.id] ? "Resume" : "Play"}</button>${follow ? `<button class="sug-back" id="sugBack">See suggestions</button>` : ""}${it.k === "sug" ? `<button class="sug-x" data-sx="${esc(b.id)}" aria-label="Not interested in ${esc(b.title)}" title="Not interested">✕</button>` : ""}</span>`;
+    ${follow ? `<span class="sug-acts"><button class="sug-back" id="sugBack">See suggestions</button></span>` : ""}`;
+  // Play or Resume, and ✕ on suggestions, sit on the front cover itself.
+  // Left alone when nothing changed, so a tap isn't lost to a button being swapped under the finger.
+  const fc = document.querySelector("#sugT .sug-c.front"), key = `${b.id}|${p && !fin[b.id] ? 1 : 0}|${it.k}`;
+  if (fc && fc.querySelector(":scope > .sug-ov") && fc.querySelector(":scope > .sug-ov").dataset.k === key) return;
+  document.querySelectorAll("#sugT .sug-ov").forEach(o => o.remove());
+  if (fc) fc.insertAdjacentHTML("beforeend", `<span class="sug-ov" data-k="${key}"><button class="sug-play" data-sp="${esc(b.id)}" aria-label="${p && !fin[b.id] ? "Resume" : "Play"} ${esc(b.title)}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14l11-7z"/></svg>${p && !fin[b.id] ? "Resume" : "Play"}</button>${it.k === "sug" ? `<button class="sug-x" data-sx="${esc(b.id)}" aria-label="Not interested in ${esc(b.title)}" title="Not interested">✕</button>` : ""}</span>`);
 }
 const STEP = 104; // px between covers standing on the shelf
 function placeAt(c, x) {
@@ -785,7 +790,6 @@ function sugLayout(dx) {
     placeAt(c, o + (dx || 0) / STEP);
     c.classList.toggle("front", o === 0);
   });
-  document.querySelectorAll(".sug-dot").forEach((d, i) => d.setAttribute("aria-current", i === sugIdx ? "true" : "false"));
   if (!dx) sugInfo();
 }
 /* ---- Following the shelf ----
@@ -872,7 +876,7 @@ function sugWire() {
   const end = () => {
     if (x0 == null) return; T.classList.remove("drag");
     if (follow) { if (moved && Math.abs(dx) > 40) shelfStep(dx < 0 ? 1 : -1); }
-    else if (moved && Math.abs(dx) > Math.min(60, T.clientWidth * 0.15)) sugGo(sugIdx + (dx < 0 ? 1 : -1), n); else sugLayout();
+    else if (moved && Math.abs(dx) > Math.min(60, T.clientWidth * 0.15)) sugGo(sugIdx + (dx < 0 ? 1 : -1), n); else if (moved) sugLayout();
     x0 = null; setTimeout(() => { sugHeld = false; }, 1200);
   };
   T.addEventListener("pointerup", end); T.addEventListener("pointercancel", end); T.addEventListener("pointerleave", end);
@@ -880,22 +884,23 @@ function sugWire() {
     // A swipe, or a long press held to stop it moving, is not a tap.
     if (moved || Date.now() - t0 > 700) { moved = false; e.stopPropagation(); return; }
     const c = e.target.closest(".sug-c"); if (!c) return; e.stopPropagation();
+    if (c.classList.contains("front") && sugBtn(e)) return;
     if (follow) { if (!c.classList.contains("front")) return shelfStep(follow.ids.indexOf(c.dataset.sb) - follow.idx); return go(c.dataset.sb); }
     if (!c.classList.contains("front")) return sugGo(+c.dataset.i, n);
     go(c.dataset.sb);
   });
-  $("sugIn").addEventListener("click", e => {
-    if (e.target.closest("#sugBack")) { e.stopPropagation(); return followEnd(); }
-    const x = e.target.closest("[data-sx]"), pl = e.target.closest("[data-sp]"); if (!x && !pl) return; e.stopPropagation();
+  $("sugIn").addEventListener("click", e => { if (e.target.closest("#sugBack")) { e.stopPropagation(); followEnd(); } });
+  const sugBtn = e => {
+    const x = e.target.closest("[data-sx]"), pl = e.target.closest("[data-sp]"); if (!x && !pl) return false; e.stopPropagation();
     if (x) {
       const id = x.dataset.sx; sugNo[id] = Date.now(); ls.set("abp.sugNo", sugNo); libraryView();
-      return toast("Won't suggest that again.", () => { delete sugNo[id]; ls.set("abp.sugNo", sugNo); if (!view.b && !view.page && view.tab === "audio") libraryView(); });
+      toast("Won't suggest that again.", () => { delete sugNo[id]; ls.set("abp.sugNo", sugNo); if (!view.b && !view.page && view.tab === "audio") libraryView(); });
+      return true;
     }
     const id = pl.dataset.sp, b = byId.get(id), p = pos()[id];
     if (b && p) start(id, unitAt(b, p.f, p.t), p.t); else start(id, 0);
-    go(id);
-  });
-  S.querySelectorAll(".sug-dot").forEach(d => d.onclick = e => { e.stopPropagation(); sugGo(+d.dataset.d, n); });
+    go(id); return true;
+  };
   S.addEventListener("keydown", e => { if (e.key === "ArrowRight") sugGo(sugIdx + 1, n); else if (e.key === "ArrowLeft") sugGo(sugIdx - 1, n); });
 }
 // A spine: the genre colour, a band of the book's own cover art near the top (or plain bands when
@@ -1833,5 +1838,5 @@ rebuild();
 if (h && byId.has(h)) view.b = h;
 if (scanData || live()) refresh(false); else signInView("");
 // Test hook: lets the automated tests reach internals. Harmless in normal use.
-window.__lib = { get books() { return books; }, sug: () => sugList.map(x => x.b.title + " — " + x.why), shelves: () => shelves(shown()), view, get cur() { return cur; }, scan: () => scanData, unitsOf };
+window.__lib = { sugGo: i => sugGo(i, sugList.length), get books() { return books; }, sug: () => sugList.map(x => x.b.title + " — " + x.why), shelves: () => shelves(shown()), view, get cur() { return cur; }, scan: () => scanData, unitsOf };
 })();
