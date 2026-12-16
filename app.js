@@ -1277,7 +1277,7 @@ function bookView() {
   };
   if ($("mf")) $("mf").onclick = () => {
     // "I'm done with it": stop it if it's the one loaded, so Play then offers to listen again.
-    if (cur && cur.b === b.id) { savePos(); au.pause(); cur = null; $("deck").hidden = true; }
+    if (cur && cur.b === b.id) { savePos(); au.pause(); cur = null; $("deck").hidden = true; clearSession(); }
     markFinished(b.id); bookView();
     toast("Marked finished.", () => { delete fin[b.id]; if (finN[b.id]) finN[b.id]--; saveDl(); schedSync(500); bookView(); });
   };
@@ -1480,7 +1480,7 @@ function markFinished(id) {
 }
 function abandon(id) {
   const P = pos(), was = { p: P[id], a: arch[id], f: fin[id] };
-  if (cur && cur.b === id) { au.pause(); cur = null; $("deck").hidden = true; }
+  if (cur && cur.b === id) { au.pause(); cur = null; $("deck").hidden = true; clearSession(); }
   delete P[id]; ls.set("abp.pos", P); delete arch[id]; delete fin[id]; saveDl(); schedSync(500);
   const b = byId.get(id);
   toast(`Abandoned “${b ? b.title : "book"}”. It's back to Not started.`, () => {
@@ -1690,8 +1690,11 @@ function labels() {
   else if (!b.cover && art.tagName === "IMG") art.outerHTML = `<span id="nowArt" class="ph"></span>`;
   if ("mediaSession" in navigator) {
     try {
-      navigator.mediaSession.metadata = new MediaMetadata({ title: music ? u.label : b.units.length > 1 ? `${b.title}: ${u.label}` : b.title, artist: b.author, album: b.title,
-        artwork: b.cover ? [{ src: new URL(b.cover, location.href).href, sizes: "512x512" }] : [{ src: new URL("icon-512.png", location.href).href, sizes: "512x512", type: "image/png" }] });
+      // Lock screen and notification: book (and chapter) as the title, author underneath, chapter number as the album line.
+      const icon = new URL("icon-512.png", location.href).href;
+      navigator.mediaSession.metadata = new MediaMetadata({ title: music ? u.label : b.units.length > 1 ? `${b.title}: ${u.label}` : b.title, artist: b.author,
+        album: music ? b.title : b.units.length > 1 ? `Chapter ${cur.u + 1} of ${b.units.length}` : b.title,
+        artwork: b.cover ? [{ src: new URL(b.cover, location.href).href, sizes: "512x512" }, { src: icon, sizes: "512x512", type: "image/png" }] : [{ src: icon, sizes: "512x512", type: "image/png" }] });
     } catch (e) {}
   }
   if (view.b === cur.b) bookView();
@@ -1779,6 +1782,8 @@ au.addEventListener("error", () => {
   $("renewBox").innerHTML = `<button class="renew" id="renew">Sign-in needs renewing. Tap to keep listening</button>`;
   $("renew").onclick = () => signIn("").then(() => { au.dataset.file = ""; start(at.b, at.u, at.t); }).catch(e => { $("renewBox").textContent = e.message; });
 });
+// Nothing playing any more: take the controls off the lock screen.
+function clearSession() { if ("mediaSession" in navigator) { try { navigator.mediaSession.metadata = null; navigator.mediaSession.playbackState = "none"; } catch (e) {} } }
 const playPause = () => { if (!cur) return; au.paused ? au.play().catch(() => {}) : au.pause(); };
 const skipBy = s => { const u = unit(); if (!u) return; const end = u.e != null ? u.e : (au.duration || 1e9); au.currentTime = Math.max(0, Math.min(end - 0.2, au.currentTime + s)); };
 $("pp").onclick = playPause;
@@ -1826,9 +1831,9 @@ $("slp").onchange = e => { const v = +e.target.value; sleepEnd = v === -1; sleep
 // Lock-screen and headphone controls.
 if ("mediaSession" in navigator) {
   const m = navigator.mediaSession;
-  [["play", () => au.play().catch(() => {})], ["pause", () => au.pause()], ["stop", () => au.pause()],
-   ["seekbackward", () => skipBy(-30)], ["seekforward", () => skipBy(30)], ["previoustrack", () => $("prev").click()], ["nexttrack", () => step(1)],
-   ["seekto", d => { const u = unit(); if (u && d.seekTime != null) au.currentTime = u.s + d.seekTime; }]]
+  [["play", () => { if (cur) au.play().catch(() => {}); }], ["pause", () => au.pause()], ["stop", () => au.pause()],
+   ["seekbackward", d => skipBy(-((d && d.seekOffset) || 30))], ["seekforward", d => skipBy((d && d.seekOffset) || 30)], ["previoustrack", () => $("prev").click()], ["nexttrack", () => step(1)],
+   ["seekto", d => { const u = unit(); if (!u || d.seekTime == null) return; const t = u.s + d.seekTime; if (d.fastSeek && au.fastSeek) au.fastSeek(t); else au.currentTime = t; }]]
     .forEach(([a, f]) => { try { m.setActionHandler(a, f); } catch (e) {} });
 }
 addEventListener("pagehide", () => savePos());
