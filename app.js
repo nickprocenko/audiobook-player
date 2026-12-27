@@ -557,8 +557,8 @@ document.addEventListener("click", e => {
     if (view.panel === "search" || qOf()) { view.panel = ""; setQ(""); } else view.panel = "search";
   } else { view.panel = view.panel === "filter" ? "" : "filter"; fsel.clear(); }
   render();
-  // The slot lies over the covers: if they're scrolled out of sight, bring it into view.
-  const sl = $("slot"), inp = document.querySelector("#slot input[type=search]");
+  // Bring the search box or the filter panel into view if it opened out of sight.
+  const sl = view.panel === "filter" ? $("fslot") : $("slot"), inp = document.querySelector("#slot input[type=search]");
   if (inp && view.panel === "search") inp.focus({ preventScroll: true });
   if (sl && view.panel) { const r = sl.getBoundingClientRect(); const d = r.top < 0 ? r.top - 8 : r.bottom > innerHeight ? r.bottom - innerHeight + 8 : 0; if (d) scrollBy({ top: d, behavior: calm() ? "auto" : "smooth" }); }
 });
@@ -931,48 +931,58 @@ function filterPanel() {
     <div class="fhd"><b>${label}</b> <small>${ks.length} · ${nh ? `${nh} hidden` : "all shown"}</small><span class="fall"><button class="lnk" data-hall="${fg}" data-v="show">Show all</button><button class="lnk" data-hall="${fg}" data-v="hide">Hide all</button></span></div>
     <div class="fchips" id="fchips">${chips}</div>${foot}</div></div>`;
 }
-// Search and filter open in a slot laid over the covers, at a fixed height, so nothing below moves.
+// Search opens a box laid over the details above the covers. Once something is typed, the results take the
+// place of the covers and the shelf; with the box empty the bookshelf is back.
 function libSlot() {
-  const showS = view.panel === "search" || !!view.q, showF = view.panel === "filter";
-  if (!showS && !showF) return "";
-  return `<div class="slot ov${showF ? " full" : ""}" id="slot">${showS ? `<div class="row"><input type="search" id="q" placeholder="Search title, author, series or genre" aria-label="Search" value="${esc(view.q)}"></div>` : ""}
-    ${showF ? `<div class="row frow"><label class="lab">Group by <select id="grp">${GROUPS.map(([v, t]) => `<option value="${v}">${t}</option>`).join("")}</select></label>
-    <label class="lab">Sort by <select id="srt">${SORTS.map(([v, t]) => `<option value="${v}">${t}</option>`).join("")}</select></label></div>
-    ${filterPanel()}` : ""}</div>`;
+  const showS = view.panel === "search" || !!view.q;
+  if (!showS) return "";
+  return `<div class="slot${view.q ? "" : " ov"}" id="slot"><div class="row"><input type="search" id="q" placeholder="Search title, author, series or genre" aria-label="Search" value="${esc(view.q)}"></div></div>`;
+}
+// Filter and sort sit under the bookshelf and organise the list below it; the shelf keeps every book.
+function filterBar() {
+  const n = hiddenCount(), on = view.panel === "filter", G = (GROUPS.find(([v]) => v === view.grp) || [, ""])[1], S = (SORTS.find(([v]) => v === view.srt) || [, ""])[1];
+  return `<div class="lbar"><button class="fbtn${on ? " on" : ""}${n ? " dot" : ""}" id="filt" aria-expanded="${on}" aria-label="Filter and sort the list${n ? `, ${n} hidden` : ""}">${ICON.filter}<span>Filter &amp; sort</span></button>
+    <span class="lsum">${esc(G)} · ${esc(S)}</span></div>
+    ${on ? `<div class="slot fslot" id="fslot"><div class="row frow"><label class="lab">Group by <select id="grp">${GROUPS.map(([v, t]) => `<option value="${v}">${t}</option>`).join("")}</select></label>
+    <label class="lab">Sort by <select id="srt">${SORTS.map(([v, t]) => `<option value="${v}">${t}</option>`).join("")}</select></label></div>${filterPanel()}</div>` : ""}`;
 }
 function libraryView() {
   const oldW = document.querySelector(".shelfwrap"), keepX = oldW ? oldW.scrollLeft : 0;
-  const r = shown(), authors = new Set(books.map(b => b.author)), genres = new Set(books.map(b => b.genre));
+  const q = view.q.trim(), r = shown(), all = books.slice().sort(sorter()), authors = new Set(books.map(b => b.author)), genres = new Set(books.map(b => b.genre));
   $("hd").innerHTML = `${tabs()}<h1>Audiobooks</h1>
     <div class="stats"><div><b>${books.length}</b>books</div><div><b>${authors.size}</b>authors</div><div><b>${genres.size}</b>genres</div>
-    <span class="status" id="status">${esc(status)}</span>${tools("rf", "Check Drive for new books", true)}</div>
-    <div class="case">${libSlot()}${sugHTML(sugItems()) || (view.panel || view.q ? `<div class="sug-ph"></div>` : "")}<div class="plank top-board"></div>
-    <div class="shelfwrap"><div class="shelf" aria-label="Bookshelf">${r.length ? r.map((b, i) => spine(b, i)).join("") : `<span class="empty-shelf">No books match.</span>`}</div></div>
-    <div class="plank"></div></div>`;
+    <span class="status" id="status">${esc(status)}</span>${tools("rf", "Check Drive for new books", false)}</div>
+    ${q ? libSlot() : `<div class="case">${libSlot()}${sugHTML(sugItems()) || (view.panel === "search" ? `<div class="sug-ph"></div>` : "")}<div class="plank top-board"></div>
+    <div class="shelfwrap"><div class="shelf" aria-label="Bookshelf">${all.map((b, i) => spine(b, i)).join("")}</div></div>
+    <div class="plank"></div></div>`}`;
   const W = document.querySelector(".shelfwrap");
-  if (keepX) { quietScroll = Date.now() + 200; W.scrollLeft = keepX; }
-  W.addEventListener("scroll", onShelfScroll, { passive: true });
-  const gc = {}; books.forEach(b => gc[b.genre] = (gc[b.genre] || 0) + 1);
-  const showS = view.panel === "search" || !!view.q, showF = view.panel === "filter";
+  if (W) { if (keepX) { quietScroll = Date.now() + 200; W.scrollLeft = keepX; } W.addEventListener("scroll", onShelfScroll, { passive: true }); }
+  if (q) { follow = null; sugList = []; }
   $("bar").hidden = true; $("bar").innerHTML = "";
-  if (showF) { $("grp").value = view.grp; $("srt").value = view.srt;
-    $("grp").onchange = e => { view.grp = e.target.value; saveView(); libraryView(); };
-    $("srt").onchange = e => { view.srt = e.target.value; saveView(); libraryView(); }; }
-  if (showS) $("q").oninput = e => { view.q = e.target.value; saveView(); libraryView(); const q = $("q"); q.focus(); q.setSelectionRange(q.value.length, q.value.length); };
+  if ($("q")) $("q").oninput = e => { view.q = e.target.value; saveView(); libraryView(); const el = $("q"); el.focus(); el.setSelectionRange(el.value.length, el.value.length); };
   $("rf").onclick = () => refresh(true);
   if (!books.length) { $("main").innerHTML = `<p class="msg">${scanData ? "No audiobooks found in the folder yet." : "Reading the Drive folder…"}</p>`; return; }
-  // Books in progress are on top of the shelf ("Continue reading", "Pick up where you left off").
-  let h = "";
   const nh = books.length - books.filter(b => !isHidden(b)).length;
-  if (nh) h += `<p class="small fnote">${nh} ${nh === 1 ? "book is" : "books are"} hidden by your filters. <button class="lnk" id="clrG">Show all</button></p>`;
-  if (!r.length) h += `<p class="msg">${view.q ? `No books match “${esc(view.q)}”${nh ? " among the books showing" : ""}.` : "Every book is hidden by your filters."}</p>`;
-  else h += shelves(r).map(({ name, books: bs }) => `<h2>${FGROUPS.some(([g]) => g === view.grp) ? `<i class="hdot" style="background:${keyCol(view.grp, keyOf(view.grp, bs[0]))}"></i>` : ""}${esc(name)} <small>${bs.length} ${bs.length > 1 ? "books" : "book"}</small></h2><div class="rows">${bs.map(card).join("")}</div>`).join("");
+  const note = nh ? `<p class="small fnote">${nh} ${nh === 1 ? "book is" : "books are"} hidden by your filters. <button class="lnk" id="clrG">Show all</button></p>` : "";
+  let h = "";
+  if (q) {
+    // Search results in place of the bookshelf.
+    h = `<h2>${r.length ? `${r.length} ${r.length === 1 ? "book" : "books"} for “${esc(q)}”` : `No books match “${esc(q)}”`}</h2>${note}${r.length ? `<div class="rows">${r.map(card).join("")}</div>` : nh ? `<p class="msg">Some books are hidden by your filters and weren't searched.</p>` : ""}`;
+  } else {
+    h = filterBar() + note;
+    if (!r.length) h += `<p class="msg">Every book is hidden by your filters.</p>`;
+    else h += shelves(r).map(({ name, books: bs }) => `<h2>${FGROUPS.some(([g]) => g === view.grp) ? `<i class="hdot" style="background:${keyCol(view.grp, keyOf(view.grp, bs[0]))}"></i>` : ""}${esc(name)} <small>${bs.length} ${bs.length > 1 ? "books" : "book"}</small></h2><div class="rows">${bs.map(card).join("")}</div>`).join("");
+  }
   $("main").innerHTML = h;
-  if ($("clrG")) $("clrG").onclick = () => { hide = {}; ls.set("abp.hide", hide); libraryView(); };
-  sugWire();
+  if ($("grp")) { $("grp").value = view.grp; $("srt").value = view.srt;
+    $("grp").onchange = e => { view.grp = e.target.value; saveView(); keepPlace(libraryView); };
+    $("srt").onchange = e => { view.srt = e.target.value; saveView(); keepPlace(libraryView); }; }
+  if ($("clrG")) $("clrG").onclick = () => { hide = {}; ls.set("abp.hide", hide); keepPlace(libraryView); };
+  if (!q) sugWire();
   if (follow && $("sug")) { const id = follow.ids[follow.idx]; follow.ids = [...document.querySelectorAll(".shelf .sp")].map(x => x.dataset.b); follow.idx = Math.max(0, follow.ids.indexOf(id)); $("sug").classList.add("following"); $("sugT").innerHTML = ""; followLayout(); }
   else if (follow) follow = null;
 }
+const keepPlace = f => { const y = scrollY; f(); scrollTo(0, y); };
 /* ================= Other media folders =================
    Each media type has its own Drive folder. Files are listed with their subfolder ("Bach/Cello Suites"). */
 const mediaData = ls.get("abp.media", {}); // type → { at, items: [{ id, n, p, mt, s, mime }] } | { err }

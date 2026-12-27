@@ -50,6 +50,14 @@ h2 small{font-weight:500;color:var(--mute);font-size:14px}
 /* Over the covers: the details area for search, the whole covers area for the filter. Nothing under it moves. */
 .slot.ov{position:absolute;z-index:20;top:0;left:calc(-1*max(5vw,16px));right:calc(-1*max(5vw,16px));margin:0;border-radius:0;padding:8px max(5vw,16px);height:104px;background:var(--bg);box-shadow:0 10px 18px -8px rgba(0,0,0,.6);overflow:hidden;display:flex;flex-direction:column;gap:8px}
 .slot.ov.full{height:300px}
+.lbar{display:flex;align-items:center;gap:12px;margin:18px 0 0}
+.fbtn{display:inline-flex;align-items:center;gap:8px;height:44px;border-radius:22px;border:1px solid #33405a;background:#232a3d;color:#fff;padding:0 16px 0 12px;font:600 14px Archivo,sans-serif;cursor:pointer;position:relative}
+.fbtn svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.fbtn.on{background:var(--acc);border-color:var(--acc)}
+.fbtn.dot::after{content:"";position:absolute;top:6px;left:26px;width:8px;height:8px;border-radius:50%;background:var(--acc);box-shadow:0 0 0 2px #232a3d}.fbtn.on.dot::after{background:#fff;box-shadow:none}
+.lsum{font-size:13px;color:var(--mute);min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.slot.fslot{display:flex;flex-direction:column;gap:8px;margin:10px 0 4px}
+.slot.fslot .fpan{min-height:200px}
 .slot .row{flex-wrap:nowrap}
 .frow{gap:8px}.frow label.lab{flex:1 1 0;display:flex;align-items:center;gap:6px;font-size:13px;color:var(--mute);white-space:nowrap}.frow select{flex:1;min-width:0;height:36px}
 .sug-back{height:34px;border-radius:17px;border:1px solid #46506a;background:rgba(16,19,25,.85);color:#e6e9f0;padding:0 12px;font:600 13px Archivo,sans-serif;cursor:pointer}
