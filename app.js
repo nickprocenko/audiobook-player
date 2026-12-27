@@ -296,7 +296,7 @@ async function scan(progress, partial) {
   await Promise.all(Array.from({ length: 6 }, async () => { while (todoQ.length) await one(todoQ.shift()); }));
   ls.set("abp.tags", tagCache);
   // A scan with failed reads counts as unfinished, so the next open tries those files again.
-  return Object.assign(assemble(final), { at: metaFails ? 0 : Date.now() });
+  return Object.assign(assemble(final), { at: metaFails ? 0 : Date.now(), fids: [...folders.keys()] });
 
   function assemble(groups) {
   // Same album tag in the same folder: one book.
@@ -1892,9 +1892,33 @@ async function refresh(force) {
       } else setStatus("Couldn't check Drive just now.");
     }
     scanning = false;
-  }
+  } else quickCheck();
   lookupAll(); schedSync(1000);
 }
+// Between full scans (every few hours), a quick look each time the app opens or comes back to the front:
+// list the folders the last scan saw (about 40 to a request) and scan again if there's an audio file or a
+// folder it didn't see, or a file that was replaced. A new book then shows up without tapping Refresh.
+let lastQuick = 0;
+async function quickCheck() {
+  if (!scanData || !scanData.at || !scanData.fids || scanning || !live() || Date.now() - lastQuick < 120e3) return;
+  lastQuick = Date.now();
+  const known = new Set(), fset = new Set(scanData.fids);
+  scanData.books.forEach(b => b.files.forEach(f => known.add(f.id)));
+  try {
+    for (let i = 0; i < scanData.fids.length; i += 40) {
+      const ids = scanData.fids.slice(i, i + 40); let pt = "";
+      do {
+        const p = { q: `(${ids.map(id => `'${id}' in parents`).join(" or ")}) and trashed=false`, fields: "nextPageToken,files(id,name,mimeType,modifiedTime)", pageSize: "1000" };
+        if (pt) p.pageToken = pt;
+        const j = await drive("/files", p);
+        const fresh = (j.files || []).find(f => f.mimeType === FOLDER ? !fset.has(f.id) : isAudio(f) && (!known.has(f.id) || (tagCache[f.id] && tagCache[f.id].m && tagCache[f.id].m !== f.modifiedTime)));
+        if (fresh) { lastQuick = 0; return refresh(true); }
+        pt = j.nextPageToken || "";
+      } while (pt);
+    }
+  } catch (e) {}
+}
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible" && view.tab === "audio") quickCheck(); });
 try { localStorage.removeItem("abp.lib"); } catch (e) {}
 const h = location.hash.slice(1);
 rebuild();
