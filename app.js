@@ -67,8 +67,9 @@ const mimeOf = f => {
 const seed = new Map(SEED.map(([t, g, y]) => [norm(t), { genre: g, year: y }]));
 
 /* ================= Sign-in =================
-   Google's browser sign-in lasts an hour. It is renewed quietly when someone taps a button in the
-   last 25 minutes, and the audio downloaded ahead keeps playing through a locked phone in between. */
+   Google's browser sign-in lasts an hour and is kept between visits. Renewing it flashes Google's window,
+   so it's only renewed when something needs Drive and the hour is nearly up: starting a book that isn't
+   all on the phone, Refresh, opening sheet music. Downloaded books, browsing and settings never ask. */
 let tok = ls.get("abp.tok", null), tc = null, pend = null, lastRenew = 0;
 const user = () => ls.get("abp.user", null);
 const live = (m = 60000) => !!(tok && tok.exp - Date.now() > m);
@@ -89,12 +90,14 @@ function signIn(prompt, extra) {
     if (extra) { o.scope = SCOPE + " " + extra; o.include_granted_scopes = true; }
     tc.requestAccessToken(o); });
 }
-function quietRenew() {
-  if (!tok || live(25 * 60000) || Date.now() - lastRenew < 60000) return null;
+// Run go() with a sign-in good for at least `min` more milliseconds, renewing first (from the tap itself,
+// which Google's window needs) only when it's short. Without a tap, or if renewing fails, go() runs anyway.
+function withDrive(min, go) {
+  const tap = navigator.userActivation ? navigator.userActivation.isActive : true;
+  if (!tok || live(min) || !tap || Date.now() - lastRenew < 30000) return go();
   lastRenew = Date.now();
-  return signIn("").then(() => { $("renewBox").innerHTML = ""; schedSync(500); }).catch(() => {});
+  signIn("").then(() => { $("renewBox").innerHTML = ""; schedSync(500); go(); }, () => go());
 }
-document.addEventListener("click", e => { if (e.target.closest("button,.card,.sp,#sv") && !e.target.closest("#si")) quietRenew(); }, true);
 
 let swOk = false;
 const swReady = ("serviceWorker" in navigator)
@@ -964,7 +967,7 @@ function libraryView() {
   if (W) { if (keepX) { quietScroll = Date.now() + 200; W.scrollLeft = keepX; } W.addEventListener("scroll", onShelfScroll, { passive: true }); }
   $("bar").hidden = true; $("bar").innerHTML = "";
   if ($("q")) $("q").oninput = e => { if (e.target.value.trim() !== view.q.trim()) sugIdx = 0; view.q = e.target.value; saveView(); libraryView(); const el = $("q"); el.focus(); el.setSelectionRange(el.value.length, el.value.length); };
-  $("rf").onclick = () => refresh(true);
+  $("rf").onclick = () => withDrive(5 * 60000, () => refresh(true));
   if (!books.length) { $("main").innerHTML = `<p class="msg">${scanData ? "No audiobooks found in the folder yet." : "Reading the Drive folder…"}</p>`; return; }
   const nh = books.length - books.filter(b => !isHidden(b)).length;
   const note = nh ? `<p class="small fnote">${nh} ${nh === 1 ? "book is" : "books are"} hidden by your filters. <button class="lnk" id="clrG">Show all</button></p>` : "";
@@ -1023,7 +1026,7 @@ function mediaHead(s, count, noun) {
   return `${tabs()}<h1>${esc(s.label)}</h1>
     <div class="stats"><div><b>${count}</b>${noun}</div><span class="status">${mediaBusy[s.type] ? "Checking Drive…" : ""}</span>${s.type === "music" || s.type === "sheet" ? tools("mrf", "Check Drive for new files", false) : `<span class="tools"><button class="ib ti" id="mrf" title="Check Drive for new files" aria-label="Refresh">${ICON.refresh}</button></span>`}</div>${slot}<div style="height:22px"></div>`;
 }
-function mediaWire(s) { $("mrf").onclick = () => loadMedia(s.type, true); }
+function mediaWire(s) { $("mrf").onclick = () => withDrive(5 * 60000, () => loadMedia(s.type, true)); }
 function mediaError(s, d) {
   return d && d.err && !(d.items && d.items.length) ? `<div class="err"><b>Couldn't read the ${esc(s.label)} folder.</b><br>${d.err === 404 ? "This Google account can't see it yet. Ask Nick to share the Media Library folder with this account." : "Check your connection and tap Refresh."}</div>` : "";
 }
@@ -1367,7 +1370,7 @@ document.addEventListener("click", e => {
   if (ha) { const g = ha.dataset.hall; if (ha.dataset.v === "show") delete hide[g]; else { hide[g] = {}; books.forEach(b => hide[g][keyOf(g, b)] = 1); } ls.set("abp.hide", hide); fsel.clear(); return redrawFilter(); }
   const sp = e.target.closest(".sp");
   if (sp) return pullOff(sp);
-  const sc = e.target.closest(".card[data-s]"); if (sc) return openScore(sc.dataset.s);
+  const sc = e.target.closest(".card[data-s]"); if (sc) return withDrive(5 * 60000, () => openScore(sc.dataset.s));
   const c = e.target.closest(".card"); if (c) return go(c.dataset.b);
   const u = e.target.closest(".chs button");
   if (u && view.b) {
@@ -1575,7 +1578,7 @@ async function syncDownloads() {
       if (my !== dlGen) return;
       if (!navigator.onLine) { setDl("Offline. Downloads carry on when you're back online."); return; }
       if (!netOk()) { setDl("Waiting for Wi-Fi."); return; }
-      if (!live(90000)) { setDl("Waiting for sign-in. Tap any button to renew it."); return; }
+      if (!live(90000)) { setDl("Paused until the sign-in is renewed: play a book that isn't downloaded, or tap Refresh."); return; }
       const [key, [f, k]] = todo[i++];
       try {
         const buf = await rangeOf(f.id)(k * BLOCK, Math.min(f.s, (k + 1) * BLOCK) - 1);
@@ -1712,7 +1715,14 @@ function labels() {
   }
   if (view.b === cur.b) bookView();
 }
+// A book that isn't all on the phone streams from Drive: make sure the sign-in has 40 minutes left first,
+// so the stream (and the download that follows it) isn't cut off soon after.
 function start(bid, ui, tFile) {
+  const b = byId.get(bid); if (!b || !b.units[ui]) return;
+  if (dlPct(b) < 100) return withDrive(40 * 60000, () => startNow(bid, ui, tFile));
+  startNow(bid, ui, tFile);
+}
+function startNow(bid, ui, tFile) {
   const b = byId.get(bid); if (!b || !b.units[ui]) return;
   const u = b.units[ui], f = b.files[u.f], t = tFile != null ? tFile : u.s;
   $("deck").hidden = false; $("renewBox").innerHTML = "";
@@ -1792,6 +1802,8 @@ au.addEventListener("pause", () => { ppIcon(); savePos(); });
 au.addEventListener("error", () => {
   if (!cur || !au.getAttribute("src")) return;
   const at = { b: cur.b, u: cur.u, t: au.currentTime || (pos()[cur.b] || {}).t || 0 };
+  // Still signed in (a dropped connection, not an expired sign-in): pick up again once, without asking.
+  if (live() && Date.now() - (au._retry || 0) > 30000) { au._retry = Date.now(); au.dataset.file = ""; return startNow(at.b, at.u, at.t); }
   $("renewBox").innerHTML = `<button class="renew" id="renew">Sign-in needs renewing. Tap to keep listening</button>`;
   $("renew").onclick = () => signIn("").then(() => { au.dataset.file = ""; start(at.b, at.u, at.t); }).catch(e => { $("renewBox").textContent = e.message; });
 });
